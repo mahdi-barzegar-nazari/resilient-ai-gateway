@@ -27,7 +27,7 @@ A cross-platform **Telegram + Bale** AI assistant that keeps answering when a pr
 
 It is designed as a **network-boundary gateway**: users on a restricted national network talk to a domestic messenger, and this server, running outside, talks to the international AI APIs and websites on their behalf.
 
-The codebase is layered (`bot → core → services → utils`), every behaviour listed below is pinned by an offline regression test, and the whole suite of 612 tests runs in well under a second with no API keys.
+The codebase is layered (`bot → core → services → utils`), every behaviour listed below is pinned by an offline regression test, and the whole suite of 876 tests runs in well under a second with no API keys.
 
 ## Features
 
@@ -41,6 +41,10 @@ The codebase is layered (`bot → core → services → utils`), every behaviour
 - **Per-user rate limiting.** Each user gets 20 AI-consuming requests per 60 seconds (`RATE_LIMIT_MAX`,
   `RATE_LIMIT_WINDOW_SECONDS`; `0` turns it off), counted separately on Telegram and Bale. Over the limit, the user
   gets one short notice with the seconds to wait; commands that cost no quota are never counted.
+- **Operator admin panel.** A private, plain-text `/admin` command for the ids in `ADMIN_TELEGRAM_IDS` and
+  `ADMIN_BALE_IDS` (off while both are empty): live counters, API-key status with a one-request-per-key test, top users,
+  runtime switches for the search planner and the rate limit, temporary bans and a redacted error log. It changes things
+  in memory only and never shows a key, a token or a message text. See [Admin panel](#admin-panel).
 - **Multimodal input.** Voice notes (Whisper), images and PDFs (Gemini), links (Tavily Extract).
 - **Smart web search.** A tiny planner call (fast Groq model, Gemini as backup) decides whether a message needs fresh
   web data and writes the search query from the last few messages, so a follow-up like "and the euro?" works. It serves
@@ -48,7 +52,7 @@ The codebase is layered (`bot → core → services → utils`), every behaviour
   source links under «منابع:». If the planner fails, the old keyword heuristic takes over.
 - **Message-safe output.** Code-fence-aware chunking, HTML escaping with plain-text fallback.
 - **Privacy-first defaults.** Conversation memory is **off** until the user opts in; secrets are redacted from every log line.
-- **Tested without the network.** 612 unit tests run in well under a second, with no API keys.
+- **Tested without the network.** 876 unit tests run in well under a second, with no API keys.
 
 ### Capabilities
 
@@ -101,6 +105,7 @@ Each provider also accepts several keys (`GROQ_API_KEYS`, `GEMINI_API_KEYS`, `TA
 | `KEY_COOLDOWN_RATE_LIMIT` `KEY_COOLDOWN_RATE_LIMIT_MAX` `KEY_COOLDOWN_TRANSIENT` `KEY_COOLDOWN_AUTH` | optional | Seconds a key is skipped after: a 429 without `Retry-After` (60), the cap for `Retry-After` (300), a timeout, connection error or 5xx (15), a 401/403 (3600) |
 | `SEARCH_PLANNER_ENABLED` `SEARCH_PLANNER_TIMEOUT_SECONDS` `SEARCH_CACHE_TTL_SECONDS` | optional | Smart web search. The planner is on by default (`false` = keyword heuristic only); one planner call may take 4 s at most (minimum 0.5); identical search queries are reused for 600 s (`0` turns the cache off) |
 | `ALLOWED_USERS` | recommended | Comma-separated numeric ids; empty = open to everyone |
+| `ADMIN_TELEGRAM_IDS` `ADMIN_BALE_IDS` | optional | Comma-separated numeric ids allowed to use the private `/admin` panel. The two platforms have separate id spaces. Both empty = panel disabled for everyone. See [Admin panel](#admin-panel). |
 | `RATE_LIMIT_MAX` `RATE_LIMIT_WINDOW_SECONDS` | optional | Per-user rate limit: AI-consuming requests allowed per window, counted separately for each platform (defaults: 20 per 60 s). `RATE_LIMIT_MAX=0` turns it off. |
 | `MODEL_FAST` `MODEL_SMART` `MODEL_GEMINI` `MODEL_WHISPER` | optional | Override the default model names |
 | `WHISPER_LANGUAGE` | optional | Default `fa`; empty string = auto-detect |
@@ -136,6 +141,9 @@ mock a call fails loudly instead of hanging. CI runs the suite on Python 3.10 �
 │   ├── session.py             # Session + SessionStore (per platform and chat)
 │   ├── pipeline.py            # run_chat: links → router → memory
 │   ├── ratelimit.py           # per-user rate limit (sliding window)
+│   ├── admin.py               # /admin panel: access check, commands, runtime settings (shared by both messengers)
+│   ├── stats.py               # in-memory counters, per-user usage, error log (bounded, thread-safe)
+│   ├── bans.py                # temporary in-memory bans set from the admin panel
 │   ├── prompts.py             # system prompts, failover notes
 │   └── errors.py
 ├── services/
@@ -143,6 +151,7 @@ mock a call fails loudly instead of hanging. CI runs the suite on Python 3.10 �
 │   ├── search_planner.py      # LLM search planner: needs the web? which query?
 │   ├── clients.py             # SDK clients (incl. long-timeout PDF client)
 │   ├── key_pool.py            # API-key rotation: round-robin, cooldowns
+│   ├── key_check.py           # one tiny request per key, for /admin keys test
 │   ├── web_service.py         # search, result cache, sources, link extraction, /read
 │   ├── audio_service.py       # Whisper transcription
 │   ├── media_service.py       # image and PDF prompts/metadata
@@ -154,7 +163,7 @@ mock a call fails loudly instead of hanging. CI runs the suite on Python 3.10 �
 │   ├── formatters.py          # chunking, HTML conversion, truncation
 │   ├── security.py            # allow-list, secret redaction
 │   └── log.py                 # redacting log formatter
-├── tests/                     # 612 offline unit tests
+├── tests/                     # 876 offline unit tests
 ├── docs/                      # architecture notes, banner
 ├── Dockerfile · render.yaml · .env.example
 ├── .github/                   # CI workflow, Dependabot
@@ -204,17 +213,17 @@ flowchart TD
 
 | Layer | Package | Responsibility |
 |---|---|---|
-| Adapters | `bot/` | Receive updates, enforce the allow-list, apply the per-user rate limit, download media, render replies (HTML, chunks, keyboards). **No decision logic.** |
-| Core | `core/` | `Session` state per `(platform, chat)`, the shared `run_chat` pipeline, the per-user rate limiter, system prompts. |
+| Adapters | `bot/` | Receive updates, enforce the allow-list and the ban list, apply the per-user rate limit, download media, render replies (HTML, chunks, keyboards). They hand `/admin` to `core.admin` and send what it returns. **No decision logic.** |
+| Core | `core/` | `Session` state per `(platform, chat)`, the shared `run_chat` pipeline, the per-user rate limiter, the admin panel with its counters and bans, system prompts. |
 | Services | `services/` | AI router, API-key rotation, web search & link extraction, audio, media prompts, Wikipedia/ArXiv, quiz, tools. **Never import adapters.** |
 | Utils | `utils/` | Pure helpers: chunking, HTML conversion, redaction, authorization, logging. |
 | Config | `config.py` | Environment variables, model names, limits. Read as `config.X` at call time so tests can override. |
 
-Dependencies point one way: `bot → core → services → utils / config`. The only edge back is `services → core.prompts` and `core.errors`, two leaf modules that import nothing from the project, so there are no import cycles.
+Dependencies point one way: `bot → core → services → utils / config`. The only edge back is `services → core.prompts`, `core.errors` and `core.stats`, three leaf modules that import nothing above `utils` and `config`, so there are no import cycles.
 
 ### Life of a message
 
-1. The adapter (`bot/`) receives the update and checks the **allow-list**.
+1. The adapter (`bot/`) receives the update. `/id` (everyone) and `/admin` (admins only) are answered first; every other message is checked against the **allow-list** and then the temporary **ban list**, where a banned user is dropped silently.
 2. Each request that can spend provider quota (free text, voice, images, PDFs and every command that calls Groq, Gemini or Tavily) is counted against the user's **rate limit**. Over the limit, the user gets one short notice and the request stops there: nothing is downloaded and no provider is called.
 3. Voice is transcribed, images and PDFs become multimodal input, and commands go to the tools.
 4. `core.pipeline.run_chat` extracts and summarises links (not in exam mode, not for media).
@@ -352,14 +361,40 @@ not counted as an extra request by the rate limiter.
 | send a **PDF** (caption = instruction) | Summary, key points or solved exercises |
 | send a **voice note / photo** | Transcribed and answered / analysed |
 | `/web <query>`, `/testweb` | Telegram only: force a live web answer / inspect raw search output |
+| `/id` | Your own numeric id, for `ALLOWED_USERS` or the admin lists. Open to everyone, free, never counted |
 
 Free-text questions search the web by themselves when they need fresh data; `/web` always does, with Gemini, and is unchanged. Free text, voice notes, images, PDFs and every command that calls Groq, Gemini or Tavily count towards the per-user rate limit. `/start`, `/panel`, the settings commands, `/clear`, quiz answers, `/quiz_stop`, `/wiki` and `/arxiv` do not.
+
+### Admin panel
+
+A small operator panel for whoever runs the bot. It is written once, in `core/admin.py`, and driven by plain-text commands, so Telegram and Bale behave identically; replies are Persian plain text. It is deliberately **not** listed in `/help`, the welcome text, the button panel or the table above.
+
+**Who can use it.** Put numeric user ids in `ADMIN_TELEGRAM_IDS` and `ADMIN_BALE_IDS` (comma-separated; the two platforms have separate id spaces, and the public `/id` command shows anyone their own id). With both empty the panel is off for everyone. `/admin` is answered only in a **private chat** and only for an admin id of that platform. For anyone else it is silently ignored: no reply, nothing forwarded to the AI, nothing counted as a request. Admins do not have to be in `ALLOWED_USERS`, and admin commands are exempt from the rate limiter and the ban list.
+
+| Command | What it shows or does |
+|---|---|
+| `/admin` | Overview (uptime, running platforms, headline numbers) and the command list |
+| `/admin stats` | Counters since the last restart: active chats and users per platform, AI requests, rate-limit blocks, failovers, searches, cache hits, search-planner decisions and fallbacks, errors |
+| `/admin keys` | Per provider (Groq, Gemini, Tavily): total, available, cooling (seconds left and reason), rotations and failures. Keys appear by position only |
+| `/admin keys test [groq\|gemini\|tavily]` | One tiny real request per key: OK, rate-limited or invalid, and the cooldown state is updated to match (this spends a little quota) |
+| `/admin keys reset` | End every key cooldown |
+| `/admin users [N]` | Top N users by request count (default 10, max 25) |
+| `/admin user <tg\|bale> <id>` | Requests (total and in the current window), blocks, last seen, ban status, and that chat's model, memory and exam mode. Ids and counts only |
+| `/admin settings` | Runtime values next to the environment defaults |
+| `/admin search on\|off`, `/admin search clear` | Switch the search planner (`SEARCH_PLANNER_ENABLED`) / empty the search cache |
+| `/admin limit <max> [window_seconds]` | Change `RATE_LIMIT_MAX` (0 to 1000, `0` = off) and `RATE_LIMIT_WINDOW_SECONDS` (1 to 86400) |
+| `/admin reset` | Put every runtime setting back to its environment value |
+| `/admin unlimit <tg\|bale> <id>` | Clear one user's rate-limit state |
+| `/admin ban <tg\|bale> <id> [minutes]`, `/admin unban <tg\|bale> <id>`, `/admin bans` | Temporary ban (default 60, max 1440 minutes): the user's messages are dropped silently right after the allow-list and before the rate limiter. `bans` lists the active ones with minutes left |
+| `/admin errors [N]` | The last N (default 10, max 20) errors and failovers: time, component, short redacted message. No user text |
+
+**What it cannot do.** Every change is process-local and lost on restart, and every reply says so. Only the three settings above can be changed (a whitelist). The panel cannot show or change keys, tokens or the allow-list, cannot read any message text, cannot message users (no broadcast) and cannot ban permanently. Counters, per-user usage, bans and the error log are in memory and bounded (5000 users, 5000 chats, 100 errors, 1000 bans). Every admin action is logged with the admin's id, the action and its arguments, never a secret, and bad arguments get a short usage line. With a single key per provider there is nothing to rotate, so key cooldowns are informational. `/admin user` reads the settings of the private chat with that user. `keys test` runs on the handler thread, so on Bale (one polling loop) it pauses other Bale updates for a few seconds.
 
 ## Quality Gates
 
 | Gate | Tool | Where it runs |
 | :--- | :--- | :--- |
-| 612 offline unit tests, no network and no API keys | `unittest` (Python 3.10 to 3.12) | CI, local |
+| 876 offline unit tests, no network and no API keys | `unittest` (Python 3.10 to 3.12) | CI, local |
 | Every module byte-compiles | `compileall` | CI |
 | Lint for likely bugs: pycodestyle, Pyflakes and bugbear rules (`E`, `F`, `W`, `B`), no auto-formatting | [Ruff](https://docs.astral.sh/ruff/) (`ruff check .`) | CI (Python 3.12), local |
 | Secret redaction in errors and logs | [`tests/test_security.py`](./tests/test_security.py) | CI |
@@ -369,7 +404,7 @@ Static type checking is not configured yet; see the roadmap.
 
 ## Trade-offs and Roadmap
 
-- [ ] **State is in memory.** Sessions, memory, quiz progress and rate-limit counters reset on restart. Next step: SQLite or Redis behind the `SessionStore` interface.
+- [ ] **State is in memory.** Sessions, memory, quiz progress, rate-limit counters, and the admin panel's statistics, bans and runtime settings reset on restart. Next step: SQLite or Redis behind the `SessionStore` interface.
 - [ ] **Bale updates are handled sequentially.** A slow model call delays other Bale users. Next step: a per-chat worker pool.
 - [ ] **Images and PDFs are Gemini-only**, so they have no failover. PDFs are uploaded inline (15 MB cap); the Files API would lift that.
 - [ ] **Key cooldowns are in memory and per key, not per model.** They reset on restart, and a rate limit on one Groq model (or on Whisper) also rests the key for the others. Next step: track cooldowns per `(key, model)`, and share them between instances if the bot ever scales out.
@@ -379,6 +414,7 @@ Static type checking is not configured yet; see the roadmap.
 
 - Keep `.env` out of version control (it is in `.gitignore`); rotate any token that was ever committed.
 - Set `ALLOWED_USERS` on any public deployment: every message costs provider quota. The per-user rate limit (on by default) caps how fast each user can spend it, but it does not replace the allow-list.
+- The admin panel is off until you list admin ids, answers only those ids in a private chat, and is silent for everybody else. List only accounts you control. It never shows keys, tokens or message text; see [Admin panel](#admin-panel) and [`SECURITY.md`](./SECURITY.md).
 - Page text fetched from links is treated as untrusted data in the prompt; it is still model input, so do not give this bot tools that can act on the outside world without further hardening.
 - Report vulnerabilities privately, as described in [`SECURITY.md`](./SECURITY.md).
 

@@ -10,6 +10,7 @@ from collections import OrderedDict, namedtuple
 import requests
 
 import config
+from core import stats
 from core.errors import ToolError
 from services.key_pool import RATE_LIMITED, Failure, KeyPool, classify_status, retry_after_seconds
 from utils.formatters import truncate_text
@@ -236,6 +237,7 @@ def _search(search_term):
                     return WebResult("\n".join(snippets), _source_links(links))
         except Exception as e:
             log.warning("Tavily search error: %s", short_err(e))
+            stats.record_error("tavily", e)
 
     try:
         encoded = urllib.parse.quote(search_term)
@@ -251,6 +253,7 @@ def _search(search_term):
                 links.append(link.text if link is not None else None)
     except Exception as e:
         log.warning("Google News RSS error: %s", short_err(e))
+        stats.record_error("news-rss", e)
 
     return WebResult("\n".join(snippets), _source_links(links))
 
@@ -267,9 +270,12 @@ def fetch_web_context(query, sources=None, cached=False, clean=True):
     key = _cache_key(search_term)
     result = search_cache.get(key) if cached else None
     if result is None:
+        stats.count("searches")
         result = _search(search_term)
         if cached and result.context:  # a failed search is never cached: the next message may succeed
             search_cache.put(key, result)
+    else:
+        stats.count("cache_hits")
     if sources is not None:
         sources.extend(result.sources)
     return result.context

@@ -14,6 +14,7 @@ from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 import config
 from bot import messages
+from core import admin, bans, stats
 from core.pipeline import run_chat
 from core.ratelimit import check_rate_limit, is_metered_tool
 from core.session import PLATFORM_TELEGRAM, SETTING_ACTIONS, sessions
@@ -33,11 +34,22 @@ from utils.security import is_authorized, redact_secrets, short_err
 log = logging.getLogger(__name__)
 
 
+def _admitted(user_id, chat_id):
+    """Allow-list first, then the admin ban list: either drops the message silently, before the rate limiter.
+
+    A message that gets through is noted for the admin panel's activity numbers.
+    """
+    if not is_authorized(user_id) or bans.is_banned(PLATFORM_TELEGRAM, user_id):
+        return False
+    stats.touch(PLATFORM_TELEGRAM, user_id, chat_id)
+    return True
+
+
 def _authorized(handler):
-    """Silently ignore messages of users that are not on the allow-list."""
+    """Silently ignore messages of users that are not on the allow-list or are banned."""
     @functools.wraps(handler)
     def wrapper(self, message):
-        if not is_authorized(message.from_user.id):
+        if not _admitted(message.from_user.id, message.chat.id):
             return None
         return handler(self, message)
     return wrapper
@@ -108,6 +120,7 @@ def welcome_text(session):
         f"• /memory_on : روشن کردن حافظه\n"
         f"• /memory_off : خاموش کردن حافظه\n"
         f"• /clear : پاکسازی سابقه مکالمه\n"
+        f"• /id : نمایش شناسه‌ی عددی شما (برای فهرست دسترسی)\n"
         f"• /panel : نمایش دوباره‌ی این پنل\n\n"
         f"<b>ابزارهای دانشجویی:</b>\n"
         f"• /debug متن خطا : ریشه‌یابی باگ و کد اصلاح‌شده\n"
@@ -131,6 +144,9 @@ class TelegramApp:
     # ------------------------------------------------------------ wiring
     def _register_handlers(self):
         b = self.bot
+        # /admin and /id are answered before the allow-list and the ban list: see on_admin and on_id.
+        b.message_handler(commands=['admin'])(self.on_admin)
+        b.message_handler(commands=['id'])(self.on_id)
         b.message_handler(commands=['start', 'panel', 'menu'])(self.on_start)
         b.callback_query_handler(func=lambda call: bool(call.data) and call.data.startswith("cmd:"))(self.on_panel_callback)
         b.message_handler(commands=['help'])(self.on_help)
@@ -187,6 +203,7 @@ class TelegramApp:
                     self._send(message, chunk, index == 0, **extra)
                 except ApiTelegramException as e:
                     log.error("Telegram send error: %s", short_err(e))
+                    stats.record_error("telegram-send", e)
             if index < len(chunks) - 1:
                 time.sleep(0.4)
 
@@ -209,6 +226,19 @@ class TelegramApp:
         except ApiTelegramException as e:
             log.warning("Clear buttons error: %s", short_err(e))
 
+    # ------------------------------------------------------------ admin panel and /id (no allow-list, no rate limit)
+    def on_admin(self, message):
+        """/admin: everything is decided in ``core.admin``; it answers only an admin of this platform in a private chat."""
+        user = message.from_user
+        reply = admin.handle(PLATFORM_TELEGRAM, user.id if user else None, message.chat.type, message.text)
+        if reply is not None:
+            self.reply(message, reply, escape=True)
+
+    def on_id(self, message):
+        """/id: the sender's own numeric id and nothing else. Open to everyone, free, and not counted anywhere."""
+        if message.from_user is not None:
+            self.reply(message, str(message.from_user.id))
+
     # ------------------------------------------------------------ start / panel / help / settings
     @_authorized
     def on_start(self, message):
@@ -216,7 +246,7 @@ class TelegramApp:
         self.reply(message, welcome_text(session), reply_markup=panel_keyboard(session))
 
     def on_panel_callback(self, call):
-        if not is_authorized(call.from_user.id) or call.message is None:
+        if call.message is None or not _admitted(call.from_user.id, call.message.chat.id):
             self._answer_callback(call)
             return
         chat_id = call.message.chat.id
@@ -246,7 +276,7 @@ class TelegramApp:
     def _make_setting_handler(self, action):
         """Build the handler of one settings command (/fast, /memory_on, ...)."""
         def handler(message):
-            if not is_authorized(message.from_user.id):
+            if not _admitted(message.from_user.id, message.chat.id):
                 return
             self._session(message.chat.id).apply_action(action)
             self.reply(message, messages.TG_ACTION_REPLIES[action])
@@ -317,7 +347,7 @@ class TelegramApp:
         self.reply(message, quiz_service.quiz_summary(self._session(message.chat.id)), escape=True)
 
     def on_quiz_callback(self, call):
-        if not is_authorized(call.from_user.id) or call.message is None:
+        if call.message is None or not _admitted(call.from_user.id, call.message.chat.id):
             self._answer_callback(call)
             return
         chat_id = call.message.chat.id

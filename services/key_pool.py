@@ -20,6 +20,10 @@ keeps single-key deployments identical to the behaviour before rotation existed.
 State is in memory and guarded by a lock; the provider call itself runs outside the lock. Keys are
 identified in logs and errors only by provider name and position, never by any part of the key.
 Settings are read as ``config.NAME`` at call time, and the clock is injectable.
+
+For the admin panel a pool also counts its rotations and failures since start, remembers why a key is cooling down, and
+offers three small methods: :meth:`KeyPool.snapshot` (read-only state, keys identified by position), :meth:`KeyPool.probe`
+(one attempt on one chosen key) and :meth:`KeyPool.reset_cooldowns`. None of them changes how ``call`` behaves.
 """
 import logging
 import math
@@ -39,6 +43,10 @@ EMPTY = "empty answer"
 
 Failure = namedtuple("Failure", "kind retry_after", defaults=(None,))
 EMPTY_ANSWER = Failure(EMPTY)
+
+# Read-only view of a pool for the admin panel. ``cooling`` is a tuple of ``(index, seconds_left, reason)`` (0-based index
+# into the key list, ``reason`` one of the failure kinds above); keys themselves are never part of it.
+PoolStatus = namedtuple("PoolStatus", "total available cooling rotations failures")
 
 # Time source for every pool without its own clock; tests replace it so they never sleep.
 clock = time.monotonic
@@ -152,7 +160,10 @@ class KeyPool:
         self._clock = clock
         self._lock = threading.Lock()
         self._cooling_until = {}  # key -> clock value at which it may be used again
+        self._cooling_reason = {}  # key -> failure kind that started the current cooldown
         self._next = 0            # round-robin cursor: index to start looking from
+        self._rotations = 0       # times a request moved on to another key after a failure (since start)
+        self._failures = 0        # rotatable failures seen, including admin probes (since start)
 
     def __repr__(self):  # never include keys
         return f"<KeyPool {self.name}>"
@@ -177,11 +188,13 @@ class KeyPool:
 
     def _penalize(self, key, failure):
         seconds = cooldown_seconds(failure)
-        if seconds > 0:
-            with self._lock:
+        with self._lock:
+            self._failures += 1
+            if seconds > 0:
                 until = self._now() + seconds
                 if until > self._cooling_until.get(key, 0.0):  # never shorten a longer (e.g. auth) cooldown
                     self._cooling_until[key] = until
+                    self._cooling_reason[key] = failure.kind
         return seconds
 
     def _all_cooling_down(self, keys):
@@ -221,6 +234,8 @@ class KeyPool:
                 break  # the remaining keys are cooling down or already tried
             index, key = picked
             if previous:
+                with self._lock:
+                    self._rotations += 1
                 log.info(
                     "[key-rotation] %s key #%d/%d %s (cooldown %.0fs); rotating to key #%d/%d",
                     self.name, previous[0] + 1, len(keys), previous[1].kind, previous[2], index + 1, len(keys),
@@ -244,3 +259,53 @@ class KeyPool:
         if kind == "raise":
             raise value
         return value
+
+    # -- admin panel ---------------------------------------------------------------
+    def snapshot(self):
+        """Read-only :class:`PoolStatus`; keys are identified by their position, never by any part of the key."""
+        keys = list(self._keys())
+        now = self._now()
+        with self._lock:
+            cooling = []
+            for index, key in enumerate(keys):
+                left = self._cooling_until.get(key, 0.0) - now
+                if left > 0:
+                    cooling.append((index, left, self._cooling_reason.get(key, TRANSIENT)))
+            return PoolStatus(len(keys), len(keys) - len(cooling), tuple(cooling), self._rotations, self._failures)
+
+    def probe(self, index, fn, check=None):
+        """Run ``fn(key)`` once on the key at position ``index`` only: no rotation, and its cooldown is ignored.
+
+        The result is judged and recorded exactly like a real call would be: ``None`` means the key works (and any cooldown
+        of it is lifted); otherwise the :class:`Failure` is returned and the key is put on the cooldown that failure earns.
+        An exception that is not a key problem (a 400-class request error, a bug) is re-raised and changes nothing.
+        ``IndexError`` is raised for a position outside the key list.
+        """
+        keys = list(self._keys())
+        if not 0 <= index < len(keys):
+            raise IndexError(f"{self.name} has no key at position {index}")
+        key = keys[index]
+        try:
+            result = fn(key)
+        except Exception as exc:
+            failure = classify_exception(exc)
+            if failure is None:
+                raise
+        else:
+            failure = check(result) if check else None
+        if failure is None:
+            with self._lock:
+                self._cooling_until.pop(key, None)
+                self._cooling_reason.pop(key, None)
+            return None
+        self._penalize(key, failure)
+        return failure
+
+    def reset_cooldowns(self):
+        """Put every key back in rotation. Returns how many keys were cooling down."""
+        now = self._now()
+        with self._lock:
+            cooling = sum(1 for until in self._cooling_until.values() if until > now)
+            self._cooling_until.clear()
+            self._cooling_reason.clear()
+        return cooling

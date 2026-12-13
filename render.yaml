@@ -27,6 +27,11 @@ services:
         sync: false
       - key: ALLOWED_USERS
         sync: false
+      # Optional: numeric ids allowed to use the private /admin panel (separate id spaces). Both empty = panel off.
+      - key: ADMIN_TELEGRAM_IDS
+        sync: false
+      - key: ADMIN_BALE_IDS
+        sync: false
       # Per-user rate limit: AI-consuming requests per user within the window. 0 turns it off.
       - key: RATE_LIMIT_MAX
         value: "20"

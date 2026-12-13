@@ -21,6 +21,7 @@ import re
 from collections import namedtuple
 
 import config
+from core import stats
 from services import clients
 from services import web_service as web
 from utils.security import short_err
@@ -179,6 +180,7 @@ def ask_planner(text, history=None):
                 raise RuntimeError("empty planner answer")
         except Exception as e:
             log.warning("[search-planner] %s call failed: %s", name, short_err(e))
+            stats.record_error("planner", e)
             continue
         plan = parse_plan(raw)
         if plan is None:
@@ -198,8 +200,10 @@ def plan_search(text, history=None):
             plan = ask_planner(text, history)
             if plan is not None:
                 return SearchPlan(plan[0], plan[1], PLANNER)
+            stats.count("planner_fallbacks")  # tried and failed; a planner switched off by the operator is not a fallback
     except Exception as e:  # the planner must never be the reason an answer is missing
         log.warning("[search-planner] failed, using the keyword heuristic: %s", short_err(e))
+        stats.count("planner_fallbacks")
     return _keyword_plan(text, history)
 
 

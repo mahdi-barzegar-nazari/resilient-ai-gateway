@@ -22,6 +22,7 @@ from collections import deque
 from dataclasses import dataclass
 
 import config
+from core import stats
 
 # Tools that never reach Groq, Gemini or Tavily: they only call the free Wikipedia / ArXiv APIs, so they
 # do not spend the quota this limit protects. Every other tool counts, which means a tool added later is
@@ -106,6 +107,21 @@ class RateLimiter:
             self._entries.clear()
             self._last_sweep = None
 
+    def window_count(self, platform, user_id):
+        """Accepted requests of one user inside the current window. Read-only: it counts and stores nothing."""
+        window = config.RATE_LIMIT_WINDOW_SECONDS
+        with self._lock:
+            entry = self._entries.get((platform, user_id))
+            if entry is None:
+                return 0
+            now = self._clock()
+            return sum(1 for hit in entry.hits if now - hit < window)
+
+    def forget(self, platform, user_id):
+        """Clear the rate-limit state of one user (admin panel). True when there was anything to clear."""
+        with self._lock:
+            return self._entries.pop((platform, user_id), None) is not None
+
     def __len__(self):
         """Number of users currently tracked."""
         with self._lock:
@@ -147,4 +163,6 @@ limiter = RateLimiter()
 
 def check_rate_limit(platform, user_id):
     """Count one AI-consuming request of a user. See :class:`Decision`."""
-    return limiter.check(platform, user_id)
+    decision = limiter.check(platform, user_id)
+    stats.record_request(platform, user_id, decision.allowed)  # admin panel numbers; never raises
+    return decision

@@ -1,12 +1,13 @@
 """Shared test utilities."""
+import socket
 import unittest
 from types import SimpleNamespace
 from unittest import mock
 
 import config
-from core import ratelimit
+from core import admin, bans, ratelimit, stats
 from core.session import sessions
-from services import clients
+from services import clients, key_check, web_service
 from telebot.apihelper import ApiTelegramException
 
 
@@ -28,9 +29,9 @@ def make_api_error(description="Bad Request: can't parse entities"):
     return ApiTelegramException("sendMessage", None, {"description": description, "error_code": 400})
 
 
-def tg_message(chat=1, user=111, text="hi", **extra):
+def tg_message(chat=1, user=111, text="hi", chat_type="private", **extra):
     return SimpleNamespace(
-        chat=SimpleNamespace(id=chat), from_user=SimpleNamespace(id=user), text=text, message_id=7, **extra
+        chat=SimpleNamespace(id=chat, type=chat_type), from_user=SimpleNamespace(id=user), text=text, message_id=7, **extra
     )
 
 
@@ -47,6 +48,8 @@ class BaseTestCase(unittest.TestCase):
     def setUp(self):
         sessions._sessions.clear()
         ratelimit.limiter.reset()
+        stats.reset()  # admin-panel numbers and bans are process-wide too
+        bans.clear()
         patches = [
             mock.patch.object(config, "ALLOWED_USERS", []),
             mock.patch.object(config, "RATE_LIMIT_MAX", 0),  # off, so only the rate-limit tests ever hit it
@@ -107,6 +110,56 @@ class FakeClock:
         self.now += seconds
 
 
+def forbid_network(testcase):
+    """Fail the test if it tries to resolve a host name: nothing in the admin tests may reach a provider, even by accident."""
+    attempts = []
+
+    def refuse(host, *args, **kwargs):
+        attempts.append(host)
+        raise OSError("the tests must not use the network")
+
+    patcher = mock.patch.object(socket, "getaddrinfo", refuse)
+    patcher.start()
+    testcase.addCleanup(lambda: testcase.assertEqual(attempts, [], "the test tried to reach the network"))
+    testcase.addCleanup(patcher.stop)
+
+
+REAL_KEY_REQUESTS = dict(key_check.REQUESTS)  # the real tiny requests, for the tests that run them against mocked SDKs
+
+
+def isolate_admin_state(testcase, telegram_admins=(), bale_admins=(), clock=None):
+    """Fresh admin-panel state for one test; returns the FakeClock that drives every time-dependent part of it.
+
+    Replaces the process-wide stats, ban list, runtime settings, rate limiter and search cache by new instances on the
+    returned clock, pins the three runtime settings to known values (search planner on, 20 requests per 60 s) and sets the
+    admin ids. The three tiny requests behind ``/admin keys test`` are replaced by offline fakes that always succeed, so no
+    test can reach a provider by accident. Everything is put back when the test ends, including any ``config`` attribute
+    the panel assigned.
+    """
+    clock = clock or FakeClock()
+    patches = [
+        mock.patch.object(config, "ADMIN_TELEGRAM_IDS", list(telegram_admins)),
+        mock.patch.object(config, "ADMIN_BALE_IDS", list(bale_admins)),
+        mock.patch.object(config, "SEARCH_PLANNER_ENABLED", True),
+        mock.patch.object(config, "RATE_LIMIT_MAX", 20),
+        mock.patch.object(config, "RATE_LIMIT_WINDOW_SECONDS", 60.0),
+        mock.patch.object(stats, "stats", stats.Stats(clock=clock, wall=clock)),
+        mock.patch.object(bans, "bans", bans.BanList(clock=clock)),
+        mock.patch.object(ratelimit, "limiter", ratelimit.RateLimiter(clock=clock)),
+        mock.patch.object(web_service, "search_cache", web_service.TTLCache(clock=clock)),
+        mock.patch.dict(key_check.REQUESTS, {provider: (lambda key: "ok", None) for provider in key_check.PROVIDERS}),
+    ]
+    for patcher in patches:
+        patcher.start()
+        testcase.addCleanup(patcher.stop)
+    forbid_network(testcase)
+    # Created after the pins above, so the "env values" the panel resets to are exactly these.
+    patcher = mock.patch.object(admin, "settings", admin.RuntimeSettings())
+    patcher.start()
+    testcase.addCleanup(patcher.stop)
+    return clock
+
+
 class FakeHttpError(Exception):
     """Shaped like ``groq.APIStatusError`` / ``requests.HTTPError``: ``status_code`` and ``response.headers``."""
 
@@ -114,6 +167,15 @@ class FakeHttpError(Exception):
         super().__init__(message or f"HTTP {status}")
         self.status_code = status
         self.response = SimpleNamespace(status_code=status, headers=headers or {})
+
+
+def raise_error(error):
+    """``raise`` as an expression, so a one-line fake provider can fail: ``lambda key: raise_error(ValueError("x"))``."""
+    raise error
+
+
+def raise_http(status, headers=None):
+    raise_error(FakeHttpError(status, headers))
 
 
 class FakeGenaiError(Exception):

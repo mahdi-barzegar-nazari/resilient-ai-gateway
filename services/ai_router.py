@@ -19,6 +19,7 @@ import logging
 from datetime import datetime
 
 import config
+from core import stats
 from core.prompts import (
     BASE_SYSTEM_PROMPT, EXAM_SYSTEM_PROMPT, LONG_SYSTEM_PROMPT,
     FAILOVER_NOTE_TO_GEMINI, FAILOVER_NOTE_TO_GROQ,
@@ -45,6 +46,7 @@ def with_web_context(user_text, is_exam=False, use_web=True, history=None, sourc
         return user_text
     try:
         plan = plan_search(user_text, history)
+        stats.count(f"decision_{plan.how}")
         if not plan.search:
             return user_text
         found = []
@@ -168,6 +170,7 @@ def process_ai_query(user_text, model_name=None, use_memory=False, history_list=
             log.warning("[failover] Gemini failed: %s", short_err(e1))
             if not clients.groq_client:
                 raise
+            stats.record_failover("gemini→groq", e1)
             try:
                 text = call_groq(enriched, sys_prompt, groq_model, history, is_exam, is_long)
             except Exception as e2:
@@ -180,6 +183,7 @@ def process_ai_query(user_text, model_name=None, use_memory=False, history_list=
         log.warning("[failover] Groq failed: %s", short_err(e1))
         if not clients.gemini_client:
             raise
+        stats.record_failover("groq→gemini", e1)
         try:
             text = call_gemini(enriched, sys_prompt, history, is_exam, is_long)
         except Exception as e2:

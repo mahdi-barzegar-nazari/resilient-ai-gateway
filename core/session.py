@@ -82,5 +82,10 @@ class SessionStore:
                 session = self._sessions[key] = Session()
             return session
 
+    def peek(self, platform, chat_id):
+        """The session of a chat if it exists; unlike ``get`` it never creates one (admin panel)."""
+        with self._lock:
+            return self._sessions.get((platform, chat_id))
+
 
 sessions = SessionStore()

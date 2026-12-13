@@ -3,6 +3,7 @@
 Telegram and Bale adapters only differ in how they receive and send messages; the
 decision logic below is shared, so a behaviour fix lands on both platforms at once.
 """
+from core import stats
 from core.session import Session
 from services.ai_router import process_ai_query
 from services.web_service import format_sources, prepare_link_prompt
@@ -41,6 +42,7 @@ def run_chat(session: Session, user_text, image=None, memory_text=None):
             web_sources=sources,
         )
     except Exception as e:
+        stats.record_error("pipeline", e)
         return f"خطا در پردازش: {redact_secrets(e)}"
 
     if session.memory_on and not session.exam_mode:

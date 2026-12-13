@@ -77,6 +77,11 @@ def api_keys(provider):
 # Comma-separated numeric user IDs. Empty list = the bot is open to everyone.
 ALLOWED_USERS = _parse_user_ids(os.environ.get("ALLOWED_USERS", ""))
 
+# Admin panel (/admin, see core/admin.py): numeric user ids, comma-separated. The two platforms have separate id
+# spaces, so each has its own list. Both empty = the panel is disabled for everyone.
+ADMIN_TELEGRAM_IDS = _parse_user_ids(os.environ.get("ADMIN_TELEGRAM_IDS", ""))
+ADMIN_BALE_IDS = _parse_user_ids(os.environ.get("ADMIN_BALE_IDS", ""))
+
 # Port of the tiny health-check web server (Render, Railway, Fly... inject PORT).
 PORT = int(os.environ.get("PORT", 8080))
 

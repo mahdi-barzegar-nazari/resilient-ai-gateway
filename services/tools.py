@@ -1,5 +1,6 @@
 """Command-style tools shared by every platform: /debug /read /wiki /arxiv /arxiv_full."""
 import config
+from core import stats
 from core.errors import ToolError
 from services.ai_router import process_ai_query
 from services.knowledge_service import tool_wiki, tool_arxiv, tool_arxiv_full
@@ -51,4 +52,5 @@ def run_tool(cmd, arg, model_name):
     except ToolError as e:
         return str(e)
     except Exception as e:
+        stats.record_error("tool", e)
         return f"خطا: {short_err(e)}"

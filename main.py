@@ -27,6 +27,10 @@ def main():
         log.warning("No GROQ_API_KEY(S) / GEMINI_API_KEY(S) configured: the bot will reply that AI services are unavailable.")
     log.info("API keys loaded: groq=%d gemini=%d tavily=%d",
              len(config.api_keys("groq")), len(config.api_keys("gemini")), len(config.api_keys("tavily")))
+    if config.ADMIN_TELEGRAM_IDS or config.ADMIN_BALE_IDS:  # counts only, never the ids
+        log.info("Admin panel enabled: telegram admins=%d bale admins=%d", len(config.ADMIN_TELEGRAM_IDS), len(config.ADMIN_BALE_IDS))
+    else:
+        log.info("Admin panel disabled (ADMIN_TELEGRAM_IDS and ADMIN_BALE_IDS are empty).")
 
     # Imported here so that configuration errors above are reported before heavy SDK imports.
     from services.health_server import start_in_background

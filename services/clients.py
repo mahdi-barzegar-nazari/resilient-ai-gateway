@@ -50,14 +50,14 @@ def _rotating(pool, by_key, invoke, check=None):
     return run
 
 
-def build_groq_client(keys, failover_available, make=_make_groq):
+def build_groq_client(keys, failover_available, make=_make_groq, pool=None):
     """One key: the plain SDK client (SDK retries off only when Gemini can take over, as before).
 
-    Several keys: a rotating facade whose per-key clients never retry on their own.
+    Several keys: a rotating facade whose per-key clients never retry on their own (pass a ``pool`` to share its state).
     """
     if len(keys) == 1:
         return make(keys[0], 0 if failover_available else 2)
-    pool = KeyPool("groq", lambda: keys)
+    pool = pool or KeyPool("groq", lambda: keys)
     by_key = {key: make(key, 0) for key in keys}  # key rotation replaces the SDK's own retries
     chat = _rotating(pool, by_key, lambda c, *a, **kw: c.chat.completions.create(*a, **kw), _empty_groq_answer)
     # An empty transcript is a legitimate answer for silence, so Whisper has no empty-answer check.
@@ -80,13 +80,17 @@ def build_gemini_client(keys, timeout_ms, pool=None, make=_make_gemini):
 
 _groq_keys = config.api_keys("groq")
 _gemini_keys = config.api_keys("gemini")
-_gemini_pool = KeyPool("gemini", lambda: _gemini_keys)
+
+# The pools are module attributes so the admin panel can read their state and test one key (``services/key_check.py``).
+# With a single key they stay idle: that key is served by the plain SDK client.
+groq_pool = KeyPool("groq", lambda: _groq_keys)
+gemini_pool = KeyPool("gemini", lambda: _gemini_keys)
 
 # With a Gemini fallback available, Groq must fail fast (no SDK-level retries) so the
 # failover happens immediately instead of after several backoff rounds.
-groq_client = build_groq_client(_groq_keys, failover_available=bool(_gemini_keys)) if _groq_keys else None
+groq_client = build_groq_client(_groq_keys, failover_available=bool(_gemini_keys), pool=groq_pool) if _groq_keys else None
 
-gemini_client = build_gemini_client(_gemini_keys, 60000, _gemini_pool) if _gemini_keys else None
+gemini_client = build_gemini_client(_gemini_keys, 60000, gemini_pool) if _gemini_keys else None
 
 # Large PDFs can take well over 60 s to process, so they get a dedicated long-timeout client.
-gemini_pdf_client = build_gemini_client(_gemini_keys, 180000, _gemini_pool) if _gemini_keys else None
+gemini_pdf_client = build_gemini_client(_gemini_keys, 180000, gemini_pool) if _gemini_keys else None

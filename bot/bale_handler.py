@@ -11,6 +11,7 @@ import requests
 
 import config
 from bot import messages
+from core import admin, bans, stats
 from core.pipeline import run_chat
 from core.ratelimit import check_rate_limit, is_metered_tool
 from core.session import PLATFORM_BALE, sessions
@@ -62,7 +63,8 @@ def welcome_text(session):
         f"• /long_off : غیرفعال‌سازی خروجی بلند\n"
         f"• /memory_on : روشن کردن حافظه\n"
         f"• /memory_off : خاموش کردن حافظه\n"
-        f"• /clear : پاکسازی تاریخچه مکالمه\n\n"
+        f"• /clear : پاکسازی تاریخچه مکالمه\n"
+        f"• /id : نمایش شناسه‌ی عددی شما (برای فهرست دسترسی)\n\n"
         f"ابزارهای دانشجویی:\n"
         f"• /debug متن خطا : ریشه‌یابی باگ و کد اصلاح‌شده\n"
         f"• /read لینک : متن کامل صفحه‌ی وب\n"
@@ -91,6 +93,7 @@ class BaleApp:
                 requests.post(f"{self.base_url}/sendMessage", json={"chat_id": chat_id, "text": chunk}, timeout=10)
             except Exception as e:
                 log.error("Bale send error: %s", short_err(e))
+                stats.record_error("bale-send", e)
             if index < len(chunks) - 1:
                 time.sleep(0.4)
 
@@ -241,10 +244,27 @@ class BaleApp:
         if not chat_id or not (user_text or voice or photos or document):
             return
 
+        # /id and /admin come first, before the allow-list: /id is open to everybody (free, not counted) and /admin must stay
+        # completely silent for non-admins (no "unauthorized" reply, never forwarded to the AI). Both are exact commands.
+        command = split_command(user_text)[0] if user_text.startswith("/") else ""
+        if command == "id":
+            self.send(chat_id, str(from_user_id))
+            return
+        if command == "admin":
+            reply = admin.handle(PLATFORM_BALE, from_user_id, msg.get("chat", {}).get("type"), user_text)
+            if reply is not None:
+                self.send(chat_id, reply)
+            return
+
         if not is_authorized_bale(from_user_id, chat_id):
             # The numeric id is shown on purpose: it is what the owner must put in ALLOWED_USERS.
             self.send(chat_id, f"⛔️ دسترسی غیرمجاز!\nشناسه عددی بله شما: {from_user_id}")
             return
+
+        # Right after the allow-list and before the rate limiter: a banned user is dropped silently.
+        if bans.is_banned(PLATFORM_BALE, from_user_id):
+            return
+        stats.touch(PLATFORM_BALE, from_user_id, chat_id)
 
         # Voice, photos and documents all reach a provider: count them before anything is downloaded.
         if not user_text and (voice or photos or document) and not self._within_limit(chat_id, from_user_id):
@@ -301,6 +321,7 @@ class BaleApp:
                 self.handle_message(update.get("message") or {})
             except Exception as e:
                 log.error("Bale message error: %s", short_err(e))
+                stats.record_error("bale", e)
 
     def run(self):
         """Long-polling loop (blocking). Network errors are retried forever."""
@@ -321,5 +342,6 @@ class BaleApp:
             except Exception as e:
                 if not failing:  # log once per outage, not every 2 seconds
                     log.warning("Bale polling error: %s", short_err(e))
+                    stats.record_error("bale-poll", e)
                     failing = True
                 time.sleep(2)

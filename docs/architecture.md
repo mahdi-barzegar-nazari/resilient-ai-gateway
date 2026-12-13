@@ -13,13 +13,13 @@ How the gateway is built, why it is built that way, and where to change it. For 
 
 | Layer | Package | Rule |
 | :--- | :--- | :--- |
-| Adapters | `bot/` | Talk to one messenger. Check the allow-list, ask the rate limiter, download media, render replies. **No decision logic.** |
-| Core | `core/` | `Session` state, the shared `run_chat` pipeline and the per-user rate limiter. |
+| Adapters | `bot/` | Talk to one messenger. Check the allow-list and the ban list, ask the rate limiter, download media, render replies, and hand `/admin` to `core.admin`. **No decision logic.** |
+| Core | `core/` | `Session` state, the shared `run_chat` pipeline, the per-user rate limiter, and the admin panel with its counters (`stats.py`) and bans (`bans.py`). |
 | Services | `services/` | Provider routing, API-key rotation, search planner, web, audio, media, knowledge, quiz, tools. **Never import `bot/`.** |
 | Utils | `utils/` | Pure helpers with no knowledge of the layers above. |
 | Config | `config.py` | Read as `config.NAME` at call time, never `from config import NAME`, so tests can patch a value. |
 
-The direction is `bot → core → services → utils / config`. The only edge back is `services → core.prompts` and `core.errors`, which are leaf modules (they import nothing from the project), so there are no import cycles. Adding a third messenger therefore means writing one new adapter and touching nothing else.
+The direction is `bot → core → services → utils / config`. The only edge back is `services → core.prompts`, `core.errors` and `core.stats`, which are leaf modules (they import nothing above `utils` and `config`), so there are no import cycles. `core.admin` sits at the top of `core/` and may import `services` like any adapter-side code. Adding a third messenger therefore means writing one new adapter and touching nothing else.
 
 ## Process and thread model
 
@@ -187,6 +187,46 @@ One request is one unit even when it reaches two providers (a voice note is Whis
 
 **State and threads.** Counters are in memory, behind one `threading.Lock` that is never held during I/O. Time comes from an injectable clock (`RateLimiter(clock=...)`, `time.monotonic` by default) and settings are read as `config.NAME` at call time, so tests never sleep and can patch any value. Counters reset on restart and belong to one process: a second instance would have its own budget.
 
+## Admin panel
+
+An operator panel driven by plain-text `/admin` commands. All logic is in `core/admin.py`; the adapters pull the sender id, the chat type and the text out of an update, call `admin.handle(platform, user_id, chat_type, text)` and send the reply, or nothing when it returns `None`. Telegram and Bale therefore cannot drift apart. The state behind it lives in two small leaf modules, `core/stats.py` (counters, per-user usage, chats, error log) and `core/bans.py` (temporary bans), plus the `RuntimeSettings` object in `core/admin.py`. Operator-facing documentation is in the README's [Admin panel](../README.md#admin-panel); the security view is in [`SECURITY.md`](../SECURITY.md).
+
+**Order of checks.** The adapters apply, in this order:
+
+1. `/id` is answered for everyone with the sender's own numeric id, before the allow-list; it is not rate-limited and not counted.
+2. `/admin` goes to `admin.handle`, also **before** the allow-list: an outsider must get no "unauthorized" notice (Bale would send one), and an admin need not be on `ALLOWED_USERS`. `handle` returns `None` (silence: no reply, nothing forwarded to the AI, nothing counted, nothing logged) unless the text really is `/admin ...`, the chat is private and the sender id is in the admin list **of that platform** (`ADMIN_TELEGRAM_IDS` / `ADMIN_BALE_IDS`; both empty means it never answers).
+3. Everything else: allow-list → **ban list** (`bans.is_banned`, a silent drop) → `stats.touch` (activity) → rate limiter → work. The ban sits right after the allow-list and before the limiter, so a banned user uses no quota and leaves no limiter state.
+
+On Telegram, steps 1 and 2 are two `commands=[...]` handlers registered before all others, and every other handler goes through `_admitted(user_id, chat_id)` (allow-list, ban list, activity), including the inline-button callbacks. On Bale they are the first lines of `handle_message`. A test records the order in which the three checks are consulted, on both platforms.
+
+**Runtime settings.** `SETTINGS` in `core/admin.py` is a whitelist of three: `SEARCH_PLANNER_ENABLED`, `RATE_LIMIT_MAX` (0 to 1000, `0` = off) and `RATE_LIMIT_WINDOW_SECONDS` (1 to 86400). Because every module reads `config.NAME` at call time, assigning the attribute is the whole mechanism. `RuntimeSettings` remembers the values `config` held when it was created (the environment values, in production) for `/admin reset`, validates type and range in `set`, and refuses any name outside the whitelist, so no other `config` attribute can be reached from a chat. Changes are process-local and every reply says so.
+
+**Where the numbers come from.** Each is a one-line hook in the existing code; the hooks are module-level functions of `core/stats.py` that resolve the process-wide instance at call time and never raise.
+
+| Number | Hook |
+| :--- | :--- |
+| AI requests, rate-limit blocks, per-user requests and blocks | `core.ratelimit.check_rate_limit` calls `stats.record_request`, so "a request" means exactly what the limiter counts, on both platforms, even with the limit off |
+| Active users and chats, last seen | `stats.touch` in `_admitted` (Telegram) and `handle_message` (Bale), after the allow-list and the ban check |
+| Failovers | `stats.record_failover` at both failover points of `services/ai_router.py` |
+| Planner decisions | `with_web_context` counts `decision_obvious`, `decision_planner` or `decision_keywords` |
+| Planner fallbacks | `search_planner.plan_search`: the planner was enabled and failed (a planner the operator switched off is not a fallback) |
+| Searches, cache hits | `web_service.fetch_web_context`: every search made (`/web` included) and every result served from the cache |
+| Errors | `stats.record_error` in `run_chat` (`pipeline`), `run_tool` (`tool`), Tavily (`tavily`), Google News RSS (`news-rss`), the planner's provider calls (`planner`), message sending (`telegram-send`, `bale-send`), the Bale loop (`bale`, `bale-poll`) and the panel itself (`admin`, `key-test:<provider>`) |
+
+An unknown counter name is ignored at run time (a typo must not break a request), so a test scans the source and checks that every name used exists.
+
+**Keys.** `KeyPool` gained counters (`rotations`, `failures`), remembers why a key is cooling down, and has three small methods: `snapshot()` (a read-only `PoolStatus`; keys appear by position only), `probe(index, fn, check)` (one attempt on one chosen key: no rotation, its cooldown ignored, the outcome judged and recorded exactly like a real call, and a success lifts the key's cooldown) and `reset_cooldowns()`. `call` itself is unchanged. `services/key_check.py` holds the three tiny requests (Groq: one token on `MODEL_FAST`; Gemini: one output token; Tavily: a one-result basic search), each with a 10 s timeout, and runs them key by key. `clients.groq_pool` and `clients.gemini_pool` are now module attributes so the panel can reach the pools. With a single key `clients.py` still returns the plain SDK client, so nothing rotates and a cooldown mark is informational only. The test runs synchronously on the handler thread: on Bale, whose polling loop is sequential, it pauses other Bale updates for a few seconds.
+
+**Bounded, thread-safe, injectable time.** Every structure has a cap: users and chats are LRU-evicted at 5000 each, the error log is a 100-entry ring buffer, and the ban list refuses a new ban at 1000 (it never silently lifts an old one). Evictions are counted and `/admin stats` then warns that the two "active" numbers are lower bounds. Each structure has one lock that is never held during I/O. `Stats(clock=, wall=)`, `BanList(clock=)` and `RateLimiter(clock=)` take clocks, so tests never sleep; `Stats` uses a monotonic clock for ages and a wall clock for the time shown in the error log.
+
+**Error log.** An entry is a time, a kind (error or failover), a component and a message of the form `TypeName: text`. The text goes through `redact_secrets`, has URL query strings cut off (a search URL would carry the user's query), is squeezed onto one line and clipped to 120 characters. The panel stores no message text of its own; upstream error text passes through only in that clipped, redacted form.
+
+**Reply format.** Persian plain text, one fact per line, and no line starts with a Latin word, because the first strong character decides a line's direction and a leading `/admin` or `Groq` would flip it to left-to-right. Commands therefore appear mid-line (`آمار: /admin stats`), and a test checks the Unicode bidirectional class of the first strong character of every line of every reply. Telegram sends the reply with `escape=True`, like AI answers, so placeholders such as `<tg|bale>` display correctly; Bale has no markup. Bad arguments get a one-line usage message that states the allowed range, and nothing changes.
+
+**Logging.** Every admin action logs `[admin] platform=... admin=<id> action=... args=...` at INFO from the `core.admin` logger, with the arguments redacted and clipped to 100 characters. A refused `/admin` logs nothing. An unexpected exception inside a command becomes a generic Persian reply and an `admin` entry in the error log.
+
+**Assumptions.** `/admin user` shows the settings of the *private* chat with that user (chat id = user id); a chat that has no session yet is reported as defaults, and looking a user up never creates one. "Active" means seen since the last restart.
+
 ## State model
 
 State is one `Session` dataclass per `(platform, chat_id)`, held in a thread-safe `SessionStore`:
@@ -200,13 +240,14 @@ State is one `Session` dataclass per `(platform, chat_id)`, held in a thread-saf
 | `quiz`, `quiz_stats` | The question awaiting an answer, and the running score |
 | `lock` | Makes quiz grading atomic, so a double tap is scored once |
 
-The key includes the platform, so chat id `42` on Telegram and on Bale are different sessions. Everything is in memory and resets on restart (see the roadmap in the README).
+The key includes the platform, so chat id `42` on Telegram and on Bale are different sessions. Everything is in memory and resets on restart (see the roadmap in the README). The admin panel's counters, per-user usage, bans, error log and runtime settings are in memory too, bounded, and reset on restart (see *Admin panel*); `SessionStore.peek` lets the panel read a chat's settings without creating a session.
 
 ## Errors and secrets
 
 - **Allow-list everywhere.** Commands, free text, inline-keyboard presses, voice, photos and documents all pass `is_authorized` (Telegram) or `is_authorized_bale` (Bale: sender or chat) before anything is downloaded.
 - **`redact_secrets`** replaces every configured token and key, including every key of the `*_API_KEYS` lists, with `***`. Every user-visible error goes through it, because file-download URLs embed the bot token.
 - **`RedactingFormatter`** scrubs the *final* log line, tracebacks included. The `urllib3` logger is raised to `WARNING` because its `DEBUG` lines print full URLs.
+- **The admin panel is a closed door.** `/admin` answers only listed admin ids in a private chat and is silent for everyone else; it shows keys by position only, never prints a token or any message text, and its error log is redacted, query-stripped and clipped. See [`SECURITY.md`](../SECURITY.md).
 - **Page text is data, not instructions.** The link-summary prompt tells the model to ignore any instruction found inside the page text, and long pasted text that merely contains a link is not treated as a link request.
 
 ## Testing strategy
@@ -219,10 +260,15 @@ The suite uses the standard library only (`unittest`) and runs in well under a s
 - **Regression tests are named after the bug.** For example `VoiceDurationTests` (Bale reports milliseconds) and `PollingTests` (poisoned updates).
 - **Rate-limit tests never sleep either.** The limiter takes an injectable clock (`RateLimiter(clock=FakeClock())`). One set of scenarios (limit boundary, expiry, notice once per window, what counts and what is free, allow-list first) is written against a small driver interface and runs unchanged on Telegram and on Bale, so identical behaviour is checked, not assumed. The concurrency tests make threads switch inside the critical section, so a missing lock fails the build instead of passing by luck.
 - **Search tests are offline end to end.** `tests/test_smart_search.py` runs the real pipeline, router and planner over scripted Groq and Gemini clients (the planner call is recognised by its system prompt) and a fake `requests`, through the real Telegram and Bale adapters. It checks both provider paths, failover with one search, history-aware prompts, every planner failure, the cache with a fake clock, rendering on both platforms, the exclusions, and that the planner is not an extra request for the rate limiter. The cache clock is injectable like the others.
+- **Admin-panel tests are offline and guarded.** `tests.helpers.isolate_admin_state` gives each test fresh stats, bans, runtime settings, limiter and search cache on one `FakeClock`, replaces the three tiny key requests with fakes, and fails the test if it tries to resolve a host name. Sentinel keys prove nothing leaks: no five-character window of any key may appear in a reply, a log line or an error entry. The Telegram and Bale scenarios (silence for non-admins, private chats only, the exemptions, `/id`, ban placement checked by recording the order allow-list → ban list → limiter) are written once against a driver interface, like the rate-limit ones. `test_admin_hooks.py` checks every counter hook, and scans the source to confirm that each counter name used exists. Counters, bans, key pools and settings also have concurrency tests that start their threads together on a barrier.
 - **Rotation tests never sleep.** They patch `key_pool.clock` with `tests.helpers.FakeClock` and advance it by hand, and the integration tests replace `time.sleep` with a function that fails, so any wait inside rotation breaks the build.
 
 | Test file | Tests | Focus |
 | :--- | :---: | :--- |
+| `test_admin_panel.py` | 95 | The shared command layer: access rules, every command and its bad-argument path, runtime settings, key status and tests with sentinel keys, ban and error commands, plain-text and right-to-left formatting, logging, secrecy |
+| `test_admin_adapters.py` | 77 | The panel, `/id` and the ban list through both adapters with the same scenarios, including the order of the checks and the startup log |
+| `test_admin_state.py` | 68 | Stats (bounded memory, redaction, concurrency), the ban list, the new `KeyPool` methods, runtime settings, limiter and session helpers |
+| `test_admin_hooks.py` | 24 | Counters and errors recorded by the router, planner, web service, pipeline and tools; hooks never break a request |
 | `test_key_pool.py` | 60 | Key parsing and merging, env overrides, error classification, round-robin, cooldowns, bounds, exhaustion, single key, logging, concurrency |
 | `test_web_service.py` | 75 | Search heuristics and skip rules, query building, TTL cache, result sources and their formatting, URL extraction, link prompt budget, `/read` |
 | `test_telegram_handler.py` | 52 | Wiring, panel, reply rendering with plain-text fallback, documents, voice, photos |
@@ -241,9 +287,11 @@ The suite uses the standard library only (`unittest`) and runs in well under a s
 | `test_session.py` | 10 | `Session`, `SessionStore` |
 | `test_security.py` | 14 | Authorization, redaction (including every rotated key) |
 | `test_entrypoint.py` | 8 | Health server, `main()` wiring, key-count startup log |
-| **Total** | **612** | |
+| **Total** | **876** | |
 
 ## Extending the gateway
+
+**Add an admin command.** Write `_name(args)` in `core/admin.py` (return the Persian reply; validate every argument and return `USAGE["name"]` on bad input), add it to `COMMANDS` and `USAGE` and to `COMMAND_LIST`, and add it to `VALID_COMMANDS` and `BAD_ARGUMENTS` in `tests/test_admin_panel.py`: the shared tests then check that it is silent for non-admins, that its lines start in Persian and that it leaks no key material. Document it in both READMEs.
 
 **Add a command.** Write `tool_x(arg, model_name)` in `services/tools.py` (raise `ToolError` for user-facing problems) and add it to the `TOOLS` dict. Telegram registers `commands=list(TOOLS)` and Bale checks `cmd in TOOLS`, so both pick it up. Then add a row to the *Commands* table in both READMEs and a test. The command counts against the per-user rate limit automatically; only a command that calls no provider (like `/wiki`) should be listed in `QUOTA_FREE_TOOLS` in `core/ratelimit.py`.
 
@@ -253,8 +301,8 @@ The suite uses the standard library only (`unittest`) and runs in well under a s
 3. Add a `call_<provider>` function that **raises on errors and on empty answers**, then extend the routing in `process_ai_query`.
 4. Add tests next to `FailoverTests`.
 
-**Add a messenger.** Create `bot/<name>_handler.py` with an app class: receive updates, call the right `is_authorized*` check, call `check_rate_limit(PLATFORM, user_id)` before every action that can spend provider quota (and send the notice when it asks for one), get a session with `sessions.get(PLATFORM, chat_id)`, then call `run_chat` or `run_tool` and render the reply within the platform's message limit. Start it from `main.py`. Nothing in `core/` or `services/` should need to change.
+**Add a messenger.** Create `bot/<name>_handler.py` with an app class: receive updates, call the right `is_authorized*` check, call `check_rate_limit(PLATFORM, user_id)` before every action that can spend provider quota (and send the notice when it asks for one), get a session with `sessions.get(PLATFORM, chat_id)`, then call `run_chat` or `run_tool` and render the reply within the platform's message limit. Also drop messages of banned users right after the allow-list (`bans.is_banned(PLATFORM, user_id)`), call `stats.touch(PLATFORM, user_id, chat_id)`, answer `/id` with the sender's id, and give `/admin` to `admin.handle(PLATFORM, user_id, chat_type, text)`, sending the reply only when it is not `None`. Start it from `main.py`. Nothing in `core/` or `services/` should need to change.
 
 ## Known trade-offs
 
-Sessions, key cooldowns and rate-limit counters live in memory, Bale updates are handled one at a time, and images and PDFs have no failover. Each has a planned next step in the README's [Trade-offs and Roadmap](../README.md#trade-offs-and-roadmap).
+Sessions, key cooldowns, rate-limit counters and the admin panel's statistics, bans and runtime settings live in memory, Bale updates are handled one at a time, and images and PDFs have no failover. Each has a planned next step in the README's [Trade-offs and Roadmap](../README.md#trade-offs-and-roadmap).
