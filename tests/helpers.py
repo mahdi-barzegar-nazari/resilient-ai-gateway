@@ -1,4 +1,6 @@
 """Shared test utilities."""
+import importlib
+import os
 import socket
 import unittest
 from types import SimpleNamespace
@@ -53,6 +55,9 @@ class BaseTestCase(unittest.TestCase):
         patches = [
             mock.patch.object(config, "ALLOWED_USERS", []),
             mock.patch.object(config, "RATE_LIMIT_MAX", 0),  # off, so only the rate-limit tests ever hit it
+            mock.patch.object(config, "LONG_MODE_COST", 3),
+            mock.patch.object(config, "RATE_LIMIT_EXEMPT_TELEGRAM_IDS", []),
+            mock.patch.object(config, "RATE_LIMIT_EXEMPT_BALE_IDS", []),
             mock.patch("time.sleep", lambda *_: None),
         ]
         for p in patches:
@@ -131,10 +136,10 @@ def isolate_admin_state(testcase, telegram_admins=(), bale_admins=(), clock=None
     """Fresh admin-panel state for one test; returns the FakeClock that drives every time-dependent part of it.
 
     Replaces the process-wide stats, ban list, runtime settings, rate limiter and search cache by new instances on the
-    returned clock, pins the three runtime settings to known values (search planner on, 20 requests per 60 s) and sets the
-    admin ids. The three tiny requests behind ``/admin keys test`` are replaced by offline fakes that always succeed, so no
-    test can reach a provider by accident. Everything is put back when the test ends, including any ``config`` attribute
-    the panel assigned.
+    returned clock, pins the five runtime settings to known values (search planner on, 20 requests per 60 s, long mode capped
+    at 4096 tokens and costing 3 slots), empties the rate-limit exempt lists and sets the admin ids. The three tiny requests
+    behind ``/admin keys test`` are replaced by offline fakes that always succeed, so no test can reach a provider by accident.
+    Everything is put back when the test ends, including any ``config`` attribute the panel assigned.
     """
     clock = clock or FakeClock()
     patches = [
@@ -143,6 +148,10 @@ def isolate_admin_state(testcase, telegram_admins=(), bale_admins=(), clock=None
         mock.patch.object(config, "SEARCH_PLANNER_ENABLED", True),
         mock.patch.object(config, "RATE_LIMIT_MAX", 20),
         mock.patch.object(config, "RATE_LIMIT_WINDOW_SECONDS", 60.0),
+        mock.patch.object(config, "LONG_MODE_MAX_TOKENS", 4096),
+        mock.patch.object(config, "LONG_MODE_COST", 3),
+        mock.patch.object(config, "RATE_LIMIT_EXEMPT_TELEGRAM_IDS", []),
+        mock.patch.object(config, "RATE_LIMIT_EXEMPT_BALE_IDS", []),
         mock.patch.object(stats, "stats", stats.Stats(clock=clock, wall=clock)),
         mock.patch.object(bans, "bans", bans.BanList(clock=clock)),
         mock.patch.object(ratelimit, "limiter", ratelimit.RateLimiter(clock=clock)),
@@ -158,6 +167,25 @@ def isolate_admin_state(testcase, telegram_admins=(), bale_admins=(), clock=None
     patcher.start()
     testcase.addCleanup(patcher.stop)
     return clock
+
+
+class ReloadedConfig:
+    """Re-import ``config`` under a patched environment and restore it afterwards (a value of ``None`` removes the variable)."""
+
+    def __init__(self, **env):
+        self._env = env
+        self._patch = None
+
+    def __enter__(self):
+        base = {name: value for name, value in os.environ.items() if name not in self._env}
+        base.update({name: value for name, value in self._env.items() if value is not None})
+        self._patch = mock.patch.dict(os.environ, base, clear=True)
+        self._patch.start()
+        return importlib.reload(config)
+
+    def __exit__(self, *exc_info):
+        self._patch.stop()
+        importlib.reload(config)
 
 
 class FakeHttpError(Exception):

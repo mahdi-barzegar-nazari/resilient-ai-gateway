@@ -96,7 +96,6 @@ WHISPER_LANGUAGE = os.environ.get("WHISPER_LANGUAGE", "fa").strip() or None
 
 # ---------------------------------------------------------------- limits
 MAX_AUDIO_SECONDS = 300          # protects the free Whisper quota
-LONG_MODE_MAX_TOKENS = 4096      # Groq output cap in "long" mode
 MAX_HISTORY_MESSAGES = 10        # conversation memory window (messages, not turns)
 
 # Telegram/Bale hard limit is 4096 chars. Telegram gets a larger safety margin because
@@ -115,6 +114,19 @@ READ_MAX_CHARS = 12000            # /read output cap
 WIKI_MAX_CHARS = 12000            # /wiki output cap
 ARXIV_RESULTS = 5                 # /arxiv search results
 QUIZ_DEFAULT_TOPIC = "IELTS vocabulary"
+
+# ---------------------------------------------------------------- output-token caps (cost guards)
+# Groq caps its answer per mode in services/ai_router.py (300 in exam mode, 800 or 1500 normally); in long mode the cap is
+# LONG_MODE_MAX_TOKENS. Every Gemini call gets a cap too, per mode. On Gemini "thinking" models the cap also counts the
+# thinking tokens, so the Gemini defaults are far above the Groq numbers: a cap that is too low is used up before the first
+# word of the answer. An answer that stops at a cap is still delivered as text. Image and PDF calls use the larger of
+# GEMINI_MEDIA_MAX_TOKENS and the cap of the active mode. All of these can be overridden through an environment variable of the
+# same name; LONG_MODE_MAX_TOKENS can also be changed at runtime from the admin panel.
+LONG_MODE_MAX_TOKENS = _env_number("LONG_MODE_MAX_TOKENS", 4096, int, 256)       # Groq, long mode
+GEMINI_EXAM_MAX_TOKENS = _env_number("GEMINI_EXAM_MAX_TOKENS", 4096, int, 256)
+GEMINI_NORMAL_MAX_TOKENS = _env_number("GEMINI_NORMAL_MAX_TOKENS", 8192, int, 256)
+GEMINI_LONG_MAX_TOKENS = _env_number("GEMINI_LONG_MAX_TOKENS", 16384, int, 256)
+GEMINI_MEDIA_MAX_TOKENS = _env_number("GEMINI_MEDIA_MAX_TOKENS", 12288, int, 256)  # images and PDFs
 
 # ---------------------------------------------------------------- API key rotation (2+ keys per provider)
 # All of these can be overridden through an environment variable of the same name. Seconds unless noted.
@@ -141,6 +153,18 @@ SEARCH_MAX_SOURCES = 3                 # links appended under an answer that use
 # (platform, user id). RATE_LIMIT_MAX=0 switches the limit off. Both can be overridden through the environment.
 RATE_LIMIT_MAX = _env_number("RATE_LIMIT_MAX", 20, int, 0)
 RATE_LIMIT_WINDOW_SECONDS = _env_number("RATE_LIMIT_WINDOW_SECONDS", 60.0, float, 1)
+
+# A request made while the chat's long mode (/long_on) is on can produce a very large answer, so it uses LONG_MODE_COST slots
+# of the window instead of one. Exam mode wins over long mode and costs one slot, like every normal request. The cost is
+# clamped to RATE_LIMIT_MAX, so long mode never becomes impossible; 1 means no weighting. Overridable through the environment,
+# and from the admin panel.
+LONG_MODE_COST = _env_number("LONG_MODE_COST", 3, int, 1)
+
+# Numeric ids that skip the rate limiter (and only the rate limiter: the allow-list and the admin ban list still apply, the
+# usage is still counted for the admin panel, and the output caps above still apply). Comma-separated, one list per platform
+# because the two id spaces are separate. Ids in ADMIN_TELEGRAM_IDS / ADMIN_BALE_IDS are always exempt as well.
+RATE_LIMIT_EXEMPT_TELEGRAM_IDS = _parse_user_ids(os.environ.get("RATE_LIMIT_EXEMPT_TELEGRAM_IDS", ""))
+RATE_LIMIT_EXEMPT_BALE_IDS = _parse_user_ids(os.environ.get("RATE_LIMIT_EXEMPT_BALE_IDS", ""))
 
 # ---------------------------------------------------------------- endpoints
 BALE_API_BASE = "https://tapi.bale.ai"

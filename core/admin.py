@@ -69,11 +69,18 @@ def is_admin(platform, user_id):
 # ---------------------------------------------------------------- runtime settings
 Setting = namedtuple("Setting", "name label kind low high")
 
+# Ranges of the two long-mode settings, shared by ``SETTINGS`` and the ``/admin long`` argument check. The cost may exceed
+# RATE_LIMIT_MAX: the limiter clamps it, so a request of any cost stays possible.
+LONG_TOKENS_RANGE = (256, 65536)
+LONG_COST_RANGE = (1, 100)
+
 # The only settings the panel may change. Modules read ``config.NAME`` at call time, so assigning the attribute is enough.
 SETTINGS = (
     Setting("SEARCH_PLANNER_ENABLED", "برنامه‌ریز جستجو", bool, None, None),
     Setting("RATE_LIMIT_MAX", "سقف درخواست در هر بازه", int, 0, 1000),
     Setting("RATE_LIMIT_WINDOW_SECONDS", "بازه‌ی سقف نرخ (ثانیه)", float, 1, 86400),
+    Setting("LONG_MODE_MAX_TOKENS", "سقف توکن خروجی Groq در حالت بلند", int, *LONG_TOKENS_RANGE),
+    Setting("LONG_MODE_COST", "هزینه‌ی درخواست حالت بلند (جایگاه از سقف نرخ)", int, *LONG_COST_RANGE),
 )
 
 
@@ -194,6 +201,10 @@ USAGE = {
     "settings": "طرز استفاده: /admin settings",
     "search": "طرز استفاده: /admin search on ، /admin search off ، /admin search clear",
     "limit": "طرز استفاده: /admin limit <max> [window_seconds] (max از 0 تا 1000 که 0 یعنی خاموش؛ window_seconds از 1 تا 86400)",
+    "long": (
+        f"طرز استفاده: /admin long <max_tokens> [cost] (max_tokens از {LONG_TOKENS_RANGE[0]} تا {LONG_TOKENS_RANGE[1]}؛ "
+        f"cost از {LONG_COST_RANGE[0]} تا {LONG_COST_RANGE[1]} و یعنی هر درخواست حالت بلند چند جایگاه از سقف نرخ مصرف کند)"
+    ),
     "reset": "طرز استفاده: /admin reset",
     "unlimit": "طرز استفاده: /admin unlimit <tg|bale> <id>",
     "ban": f"طرز استفاده: /admin ban <tg|bale> <id> [minutes] (minutes از 1 تا {BAN_MINUTES_MAX}، پیش‌فرض {BAN_MINUTES_DEFAULT})",
@@ -225,6 +236,7 @@ COMMAND_LIST = (
     "تنظیمات اجرایی: /admin settings",
     "برنامه‌ریز جستجو و حافظه‌ی نهان: /admin search on|off|clear",
     "سقف نرخ: /admin limit <max> [window_seconds]",
+    "سقف خروجی و هزینه‌ی حالت بلند: /admin long <max_tokens> [cost]",
     "بازگرداندن تنظیمات: /admin reset",
     "پاک‌کردن شمارنده‌ی نرخ یک کاربر: /admin unlimit <tg|bale> <id>",
     "مسدودسازی موقت: /admin ban <tg|bale> <id> [minutes]",
@@ -384,6 +396,7 @@ def _user(args):
         lines.append(f"درخواست‌ها: {usage.requests}{_window_text(platform, user_id)}")
         lines.append(f"مسدودی‌های سقف نرخ: {usage.blocks}")
         lines.append(f"آخرین فعالیت: {_ago(usage.seen_ago)}")
+    lines.append(f"معافیت از سقف نرخ: {EXEMPTION_LABELS.get(ratelimit.exemption(platform, user_id), 'معاف نیست')}")
     left = bans.remaining(platform, user_id)
     lines.append(f"وضعیت مسدودی: مسدود، {_minutes_left(left)} دقیقه باقی‌مانده" if left > 0 else "وضعیت مسدودی: مسدود نیست")
     session = sessions.peek(platform, user_id)  # in a private chat the chat id is the user id
@@ -394,6 +407,9 @@ def _user(args):
             f"تنظیمات گفت‌وگو: مدل {session.model}، حافظه {_on_off(session.memory_on)}، حالت آزمون {_on_off(session.exam_mode)}"
         )
     return "\n".join(lines)
+
+
+EXEMPTION_LABELS = {ratelimit.EXEMPT_ADMIN: "معاف (مدیر)", ratelimit.EXEMPT_LISTED: "معاف (فهرست معافیت)"}
 
 
 def _window_text(platform, user_id):
@@ -412,8 +428,18 @@ def _settings(args):
         show = _on_off if setting.kind is bool else _num
         mark = " (تغییر کرده)" if current != default else ""
         lines.append(f"{setting.label} ({setting.name}): {show(current)}، پیش‌فرض: {show(default)}{mark}")
+    lines.append(
+        f"شناسه‌های معاف از سقف نرخ (RATE_LIMIT_EXEMPT_*_IDS): {_per_platform(_exempt_counts(ratelimit.EXEMPT_LISTED))}؛ "
+        f"مدیران هم همیشه معاف‌اند ({_per_platform(_exempt_counts(ratelimit.EXEMPT_ADMIN))})؛ این‌ها فقط با متغیر محیطی عوض می‌شوند"
+    )
     lines.append(f"تغییرها {RESTART_NOTE}")
     return "\n".join(lines)
+
+
+def _exempt_counts(kind):
+    """``{platform: distinct ids}`` of the exempt lists (``EXEMPT_LISTED``) or of the admin ids (``EXEMPT_ADMIN``)."""
+    index = 0 if kind == ratelimit.EXEMPT_LISTED else 1
+    return {platform: len(set(ratelimit.exempt_lists(platform)[index])) for platform in PLATFORM_LABELS}
 
 
 def _search(args):
@@ -442,6 +468,22 @@ def _limit(args):
     if maximum == 0:
         return f"سقف نرخ خاموش شد. {RESTART_NOTE}"
     return f"سقف نرخ: {maximum} درخواست در هر {_num(config.RATE_LIMIT_WINDOW_SECONDS)} ثانیه. {RESTART_NOTE}"
+
+
+def _long(args):
+    if not 1 <= len(args) <= 2:
+        return USAGE["long"]
+    tokens = _int_in(args[0], *LONG_TOKENS_RANGE)
+    cost = _int_in(args[1], *LONG_COST_RANGE) if len(args) == 2 else None
+    if tokens is None or (len(args) == 2 and cost is None):
+        return USAGE["long"]
+    settings.set("LONG_MODE_MAX_TOKENS", tokens)
+    if cost is not None:
+        settings.set("LONG_MODE_COST", cost)
+    return (
+        f"حالت بلند: حداکثر {config.LONG_MODE_MAX_TOKENS} توکن خروجی در Groq، "
+        f"هر درخواست {config.LONG_MODE_COST} جایگاه از سقف نرخ مصرف می‌کند. {RESTART_NOTE}"
+    )
 
 
 def _reset(args):
@@ -520,7 +562,7 @@ def _errors(args):
 # ---------------------------------------------------------------- dispatch
 COMMANDS = {
     "": _overview, "stats": _stats, "keys": _keys, "users": _users, "user": _user, "settings": _settings,
-    "search": _search, "limit": _limit, "reset": _reset, "unlimit": _unlimit, "ban": _ban, "unban": _unban,
+    "search": _search, "limit": _limit, "long": _long, "reset": _reset, "unlimit": _unlimit, "ban": _ban, "unban": _unban,
     "bans": _bans, "errors": _errors,
 }
 

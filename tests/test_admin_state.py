@@ -495,16 +495,20 @@ class KeyPoolAdminTests(unittest.TestCase):
 
 class RuntimeSettingsTests(unittest.TestCase):
     def setUp(self):
-        for name, value in (("SEARCH_PLANNER_ENABLED", True), ("RATE_LIMIT_MAX", 20), ("RATE_LIMIT_WINDOW_SECONDS", 60.0)):
+        pinned = (
+            ("SEARCH_PLANNER_ENABLED", True), ("RATE_LIMIT_MAX", 20), ("RATE_LIMIT_WINDOW_SECONDS", 60.0),
+            ("LONG_MODE_MAX_TOKENS", 4096), ("LONG_MODE_COST", 3),
+        )
+        for name, value in pinned:
             patcher = mock.patch.object(config, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         self.settings = RuntimeSettings()
 
-    def test_the_whitelist_is_exactly_the_three_documented_settings(self):
+    def test_the_whitelist_is_exactly_the_five_documented_settings(self):
         self.assertEqual(
             [setting.name for setting in admin.SETTINGS],
-            ["SEARCH_PLANNER_ENABLED", "RATE_LIMIT_MAX", "RATE_LIMIT_WINDOW_SECONDS"],
+            ["SEARCH_PLANNER_ENABLED", "RATE_LIMIT_MAX", "RATE_LIMIT_WINDOW_SECONDS", "LONG_MODE_MAX_TOKENS", "LONG_MODE_COST"],
         )
 
     def test_set_assigns_the_config_attribute(self):

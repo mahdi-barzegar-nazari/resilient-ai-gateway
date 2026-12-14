@@ -10,6 +10,9 @@ Routing rules
 * Live web context is added to the prompt before the first provider is called, on the Groq-first and the Gemini-first path
   alike, and the same enriched prompt is replayed on failover: at most one search per user message. A search planner
   (``services/search_planner.py``) decides whether the message needs the web and writes the query from recent history.
+* Every provider call has an output-token cap per mode (cost guard): Groq in ``call_groq``, Gemini through
+  :func:`gemini_max_tokens`. An answer that stops at the cap is returned as the partial text it is; only a cap that was used up
+  before any visible text (reasoning or "thinking" tokens count towards it) is a failure, and then the provider failover applies.
 * Several keys per provider are rotated *below* this layer (``services/clients.py`` and
   ``services/key_pool.py``): a provider call either succeeds with some key or raises, and only then does
   the cross-provider failover above apply. When every key of a provider is cooling down the call raises
@@ -24,7 +27,7 @@ from core.prompts import (
     BASE_SYSTEM_PROMPT, EXAM_SYSTEM_PROMPT, LONG_SYSTEM_PROMPT,
     FAILOVER_NOTE_TO_GEMINI, FAILOVER_NOTE_TO_GROQ,
 )
-from services import clients
+from services import clients, truncation
 from services.media_service import PDF_MIME
 from services.search_planner import plan_search
 from services.web_service import fetch_web_context
@@ -61,10 +64,26 @@ def with_web_context(user_text, is_exam=False, use_web=True, history=None, sourc
     return f"{user_text}\n\n[داده‌های زنده وب]:\n{web_info}"
 
 
+def gemini_max_tokens(is_exam=False, is_long=False, media=False):
+    """Output-token cap of one Gemini call, read from ``config`` at call time.
+
+    Exam mode wins over long mode (as in the prompts and on the Groq path). A call with an image or PDF uses the larger of its
+    mode's cap and ``GEMINI_MEDIA_MAX_TOKENS``, so a many-question exam photo or a long document is never cut shorter than a
+    plain text answer would be.
+    """
+    if is_exam:
+        cap = config.GEMINI_EXAM_MAX_TOKENS
+    elif is_long:
+        cap = config.GEMINI_LONG_MAX_TOKENS
+    else:
+        cap = config.GEMINI_NORMAL_MAX_TOKENS
+    return max(cap, config.GEMINI_MEDIA_MAX_TOKENS) if media else cap
+
+
 def call_gemini(user_text, sys_prompt, history, is_exam=False, is_long=False, image=None):
     """Call Gemini. ``image`` is ``{"data": bytes, "mime": str}`` (PDFs use the same shape).
 
-    Raises on any error or empty answer so the router can fail over.
+    Raises on any error or empty answer so the router can fail over. An answer cut off at the output cap is returned as text.
     """
     if not clients.gemini_client:
         raise RuntimeError("GEMINI_API_KEY is not configured")
@@ -82,22 +101,30 @@ def call_gemini(user_text, sys_prompt, history, is_exam=False, is_long=False, im
 
     # PDFs are heavy; they use the client with the longer timeout
     client = clients.gemini_pdf_client if (image and image.get("mime") == PDF_MIME) else clients.gemini_client
+    max_tokens = gemini_max_tokens(is_exam, is_long, media=bool(image))
     resp = client.models.generate_content(
         model=config.MODEL_GEMINI,
         contents=contents,
         config=types.GenerateContentConfig(
             system_instruction=sys_prompt,
-            temperature=0.1 if (is_exam or is_long) else 0.2
+            temperature=0.1 if (is_exam or is_long) else 0.2,
+            max_output_tokens=max_tokens
         )
     )
     text = (resp.text or "").strip()
+    cut = truncation.gemini_hit_cap(resp)
     if not text:
+        if cut:
+            log.warning("Gemini used its whole %d-token output cap before any visible text; raise GEMINI_*_MAX_TOKENS", max_tokens)
+            raise RuntimeError("پاسخ Gemini پیش از نوشتن متن به سقف خروجی رسید")
         raise RuntimeError("پاسخ خالی از Gemini")
+    if cut:
+        log.info("Gemini answer was cut at its %d-token output cap and is returned as is", max_tokens)
     return text
 
 
 def call_groq(user_text, sys_prompt, model_name, history, is_exam=False, is_long=False):
-    """Call Groq. Raises on any error or empty answer so the router can fail over."""
+    """Call Groq. Raises on any error or empty answer so the router can fail over. An answer cut off at ``max_tokens`` is returned."""
     if not clients.groq_client:
         raise RuntimeError("GROQ_API_KEY is not configured")
 
@@ -116,8 +143,14 @@ def call_groq(user_text, sys_prompt, model_name, history, is_exam=False, is_long
         max_tokens=max_tok
     )
     text = (resp.choices[0].message.content or "").strip()
+    cut = truncation.groq_hit_cap(resp)
     if not text:
+        if cut:
+            log.warning("Groq used its whole %d-token output cap before any visible text (reasoning tokens count towards it)", max_tok)
+            raise RuntimeError("پاسخ Groq پیش از نوشتن متن به سقف خروجی رسید")
         raise RuntimeError("پاسخ خالی از Groq")
+    if cut:
+        log.info("Groq answer was cut at its %d-token output cap and is returned as is", max_tok)
     return text
 
 

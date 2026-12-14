@@ -78,7 +78,34 @@ Routing rules, all in `services/ai_router.py`:
 - **Live web context reaches whichever provider answers.** It is added to the prompt before the first provider is called, on the Groq-first and the Gemini-first path alike, and the same enriched prompt is replayed on failover, so a request makes at most one search. Exam mode, link-summary prompts, images and PDFs never search.
 - **If both providers fail**, the raised error names both causes (secrets redacted).
 - **Groq fails fast.** When a Gemini key exists the Groq client is built with `max_retries=0`, so failover does not wait for SDK back-off. PDFs use a separate Gemini client with a 180 s timeout instead of 60 s.
-- **Several keys per provider are handled below this layer** (see the next section). To the router a provider call still either succeeds or raises, so everything above is unchanged.
+- **Every provider call has an output-token cap** per mode, and an answer cut off at the cap is returned as text (see *Output-token caps*).
+- **Several keys per provider are handled below this layer** (see the section on key rotation). To the router a provider call still either succeeds or raises, so everything above is unchanged.
+
+## Output-token caps
+
+A cost guard: no single request may generate an unbounded answer. Groq has capped its answer per mode for a long time (`call_groq`: 300 tokens in exam mode, 800 or 1500 normally depending on the model, `LONG_MODE_MAX_TOKENS` in long mode). Every Gemini call now has a cap too, chosen by `gemini_max_tokens(is_exam, is_long, media)` and sent as `max_output_tokens`:
+
+| Setting | Default | Used for |
+| :--- | :---: | :--- |
+| `GEMINI_EXAM_MAX_TOKENS` | 4096 | Exam mode (wins over long mode, as in the prompts and on the Groq path) |
+| `GEMINI_NORMAL_MAX_TOKENS` | 8192 | Everything else, including `/web` |
+| `GEMINI_LONG_MAX_TOKENS` | 16384 | Long mode |
+| `GEMINI_MEDIA_MAX_TOKENS` | 12288 | A call with an image or PDF uses the larger of this and its mode's cap |
+| `LONG_MODE_MAX_TOKENS` | 4096 | Groq in long mode; the only cap the admin panel can change (`/admin long`) |
+
+Each is read as `config.NAME` at call time and can be overridden through an environment variable of the same name (an integer of at least 256, otherwise the default is used). The search planner's Gemini call is capped as well (`PLANNER_GEMINI_MAX_TOKENS`, 1024: one short JSON object plus room to think). The one-token key probe of `/admin keys test` keeps its own tiny cap and ignores the content.
+
+**Why the Gemini numbers are so much larger than the Groq ones.** Provider documentation says that on reasoning ("thinking") models the output limit also counts the thinking tokens, and Groq's reasoning models behave the same way with `max_tokens`. A cap sized for the visible answer alone can be used up before the first word, and the call then returns an empty answer. The default model (`gemini-3.5-flash-lite`) is documented to think only a little by default, but `MODEL_GEMINI` can name any model, so the Gemini defaults leave several thousand tokens of room on top of a normal answer. The Groq numbers are unchanged. Nothing sets a thinking level or budget: the parameter differs between model generations and a wrong one is an API error. This was checked against the provider documentation only; the pinned SDKs are not installed in the offline test environment, so the tests build their responses by hand.
+
+**An answer cut off at the cap is an answer.** `services/truncation.py` reads the finish reason of the first candidate (`finish_reason` of `MAX_TOKENS` on Gemini, `length` on Groq; it compares the enum's name, so an SDK enum, a string or a test double all work, and anything that does not look like a response counts as "not cut off").
+
+| Response | What happens |
+| :--- | :--- |
+| Text, finish reason is the cap | The partial text is returned as it is. No failover, no note, an INFO log line |
+| No text, finish reason is the cap | The cap was used up before any visible text. `call_gemini` / `call_groq` raise a distinct error (not "empty answer") and log a warning that names the setting to raise; the provider failover takes over |
+| No text, any other reason | Unchanged: "empty answer", rotate to the next key, then fail over |
+
+The key pool's empty-answer checks (`_empty_groq_answer`, `_empty_gemini_answer` in `services/clients.py`) use the same helper, so an empty answer that stopped at the cap does **not** rotate to another key: every key has the same cap and would burn another request for the same result.
 
 ## Smart web search
 
@@ -166,7 +193,7 @@ Each provider accepts several keys: `GROQ_API_KEYS`, `GEMINI_API_KEYS` and `TAVI
 
 ## Per-user rate limit
 
-Each user may spend a limited number of provider calls: `RATE_LIMIT_MAX` AI-consuming requests (default 20) per `RATE_LIMIT_WINDOW_SECONDS` (default 60). The budget belongs to a `(platform, user id)` pair, so the same numeric id on Telegram and on Bale never shares a bucket, and it follows the person rather than the chat (two people in one group each have their own). `RATE_LIMIT_MAX=0` switches the limit off. All decision logic is in `core/ratelimit.py`; an adapter calls `check_rate_limit(platform, user_id)` and, when the answer says so, sends `messages.rate_limited_text(seconds)`. Telegram and Bale therefore cannot drift apart.
+Each user may spend a limited number of provider calls: `RATE_LIMIT_MAX` slots (default 20) per `RATE_LIMIT_WINDOW_SECONDS` (default 60). A normal AI-consuming request takes one slot; a request made in long mode takes `LONG_MODE_COST` (default 3, see *Weighted cost*). The budget belongs to a `(platform, user id)` pair, so the same numeric id on Telegram and on Bale never shares a bucket, and it follows the person rather than the chat (two people in one group each have their own). `RATE_LIMIT_MAX=0` switches the limit off. All decision logic is in `core/ratelimit.py`; an adapter calls `check_rate_limit(platform, user_id, long_mode)` and, when the answer says so, sends `messages.rate_limited_text(seconds)`. Telegram and Bale therefore cannot drift apart.
 
 **Where it runs and what counts.** Right after the allow-list and before any download or provider call, so a blocked request costs nothing and an unauthorised user never reaches the limiter.
 
@@ -177,9 +204,13 @@ Each user may spend a limited number of provider calls: `RATE_LIMIT_MAX` AI-cons
 | `/quiz` and the quiz "next question" button | Quiz answers (buttons or typed), `/quiz_stop` |
 | Any unknown command (it goes to the model as text) | `/wiki`, `/arxiv`: they only call the keyless Wikipedia and ArXiv APIs |
 
-One request is one unit even when it reaches two providers (a voice note is Whisper, then chat; `/quiz` retries once on malformed JSON) or makes extra calls on the way: the search planner call and the web search of a chat message are part of that one request. Typed quiz answers are graded before the check, because grading is local. The tool rule is `QUOTA_FREE_TOOLS` in `core/ratelimit.py`; every other tool counts, so a command added later is limited until it is listed there on purpose.
+One request is one request, with one cost, even when it reaches two providers (a voice note is Whisper, then chat; `/quiz` retries once on malformed JSON) or makes extra calls on the way: the search planner call and the web search of a chat message are part of that one request. Typed quiz answers are graded before the check, because grading is local. The tool rule is `QUOTA_FREE_TOOLS` in `core/ratelimit.py`; every other tool counts, so a command added later is limited until it is listed there on purpose.
 
-**Algorithm.** A sliding-window log: for each user, the times of their accepted requests. A request is accepted while fewer than `RATE_LIMIT_MAX` of them are younger than the window, and only then is it recorded. So a rejected request never extends a block, a user holds at most `RATE_LIMIT_MAX` timestamps, and no window-long interval ever contains more than the limit (a fixed window would allow twice that across its boundary). Checking and recording are one step under one lock, so concurrent polling threads cannot both take the last slot. `Decision.retry_after` is the number of whole seconds, rounded up and at least 1, until a slot frees up.
+**Algorithm.** A sliding-window log of slots: for each user, the times of their accepted requests, one timestamp per slot. A request of cost `c` is accepted while at most `RATE_LIMIT_MAX - c` slots are younger than the window, and only then are its `c` timestamps recorded. So a rejected request never extends a block, a user holds at most `RATE_LIMIT_MAX` timestamps, and no window-long interval ever contains more than the limit (a fixed window would allow twice that across its boundary). Checking and recording are one step under one lock, so concurrent polling threads cannot both take the last slots. `Decision.retry_after` is the number of whole seconds, rounded up and at least 1, until enough of the oldest slots have expired for *this* request to fit: with `n = used + c - limit` slots to free, it is when the `n`-th oldest one expires (for `c = 1` and a full window, simply the oldest).
+
+**Weighted cost.** `request_cost(long_mode)` is `config.LONG_MODE_COST` (at least 1) for a long-mode request and 1 otherwise, and `RateLimiter.check` clamps it to `[1, RATE_LIMIT_MAX]`, so a large cost can never make long mode impossible (with a limit of 2 and a cost of 3, a long request takes the whole window). An adapter decides `long_mode` with `is_long_request(session)` for requests that end in `run_chat` (free text, voice, photos, PDFs): long mode on **and exam mode off**, because exam mode wins over long mode everywhere. It reads the session with `sessions.peek`, which never creates one. Commands, the quiz and the "next question" button always cost one slot, so `/debug`, which asks the router for long-length answers by itself, is not weighted (an assumption: weighting it would change the limit of every existing `/debug` user). The usage count shown by `/admin user` is in slots, and the stats count one request however many slots it took.
+
+**Exempt users.** `exemption(platform, user_id)` returns `"admin"` for an id in the platform's `ADMIN_*_IDS`, `"listed"` for one in `RATE_LIMIT_EXEMPT_TELEGRAM_IDS` / `RATE_LIMIT_EXEMPT_BALE_IDS` (separate id spaces; read at call time; only real integers match) and `None` otherwise. `check_rate_limit` returns `ALLOWED` for an exempt user without touching the limiter, so nothing is stored for them, and still calls `stats.record_request`, so the admin panel's numbers include them. Exemption skips **only** this step: the allow-list and the ban list run before the limiter and are unaffected, and the output caps do not look at the user at all. The panel shows the reason in `/admin user` and the number of ids per platform (never the ids) in `/admin settings`.
 
 **The notice.** `check_rate_limit` returns a `Decision(allowed, notify, retry_after)`. The first refusal returns `notify=True` and the adapter replies once with a short Persian message naming the seconds to wait; later refusals return `notify=False` and are dropped silently. The rule is "at most one notice per user per window", measured from the previous notice. On Telegram the notice is a reply to the offending message; for the quiz "next" button the tap is acknowledged and the button stays, so the user can press it again later.
 
@@ -195,11 +226,11 @@ An operator panel driven by plain-text `/admin` commands. All logic is in `core/
 
 1. `/id` is answered for everyone with the sender's own numeric id, before the allow-list; it is not rate-limited and not counted.
 2. `/admin` goes to `admin.handle`, also **before** the allow-list: an outsider must get no "unauthorized" notice (Bale would send one), and an admin need not be on `ALLOWED_USERS`. `handle` returns `None` (silence: no reply, nothing forwarded to the AI, nothing counted, nothing logged) unless the text really is `/admin ...`, the chat is private and the sender id is in the admin list **of that platform** (`ADMIN_TELEGRAM_IDS` / `ADMIN_BALE_IDS`; both empty means it never answers).
-3. Everything else: allow-list → **ban list** (`bans.is_banned`, a silent drop) → `stats.touch` (activity) → rate limiter → work. The ban sits right after the allow-list and before the limiter, so a banned user uses no quota and leaves no limiter state.
+3. Everything else: allow-list → **ban list** (`bans.is_banned`, a silent drop) → `stats.touch` (activity) → rate limiter → work. The ban sits right after the allow-list and before the limiter, so a banned user uses no quota and leaves no limiter state, exempt or not (exempt ids skip the limiter only).
 
 On Telegram, steps 1 and 2 are two `commands=[...]` handlers registered before all others, and every other handler goes through `_admitted(user_id, chat_id)` (allow-list, ban list, activity), including the inline-button callbacks. On Bale they are the first lines of `handle_message`. A test records the order in which the three checks are consulted, on both platforms.
 
-**Runtime settings.** `SETTINGS` in `core/admin.py` is a whitelist of three: `SEARCH_PLANNER_ENABLED`, `RATE_LIMIT_MAX` (0 to 1000, `0` = off) and `RATE_LIMIT_WINDOW_SECONDS` (1 to 86400). Because every module reads `config.NAME` at call time, assigning the attribute is the whole mechanism. `RuntimeSettings` remembers the values `config` held when it was created (the environment values, in production) for `/admin reset`, validates type and range in `set`, and refuses any name outside the whitelist, so no other `config` attribute can be reached from a chat. Changes are process-local and every reply says so.
+**Runtime settings.** `SETTINGS` in `core/admin.py` is a whitelist of five: `SEARCH_PLANNER_ENABLED`, `RATE_LIMIT_MAX` (0 to 1000, `0` = off), `RATE_LIMIT_WINDOW_SECONDS` (1 to 86400), `LONG_MODE_MAX_TOKENS` (256 to 65536) and `LONG_MODE_COST` (1 to 100; the limiter clamps it to `RATE_LIMIT_MAX`). `/admin limit` changes the first three, `/admin long <max_tokens> [cost]` the last two. The Gemini caps and the exempt id lists are environment-only. Because every module reads `config.NAME` at call time, assigning the attribute is the whole mechanism. `RuntimeSettings` remembers the values `config` held when it was created (the environment values, in production) for `/admin reset`, validates type and range in `set`, and refuses any name outside the whitelist, so no other `config` attribute can be reached from a chat. Changes are process-local and every reply says so.
 
 **Where the numbers come from.** Each is a one-line hook in the existing code; the hooks are module-level functions of `core/stats.py` that resolve the process-wide instance at call time and never raise.
 
@@ -225,7 +256,7 @@ An unknown counter name is ignored at run time (a typo must not break a request)
 
 **Logging.** Every admin action logs `[admin] platform=... admin=<id> action=... args=...` at INFO from the `core.admin` logger, with the arguments redacted and clipped to 100 characters. A refused `/admin` logs nothing. An unexpected exception inside a command becomes a generic Persian reply and an `admin` entry in the error log.
 
-**Assumptions.** `/admin user` shows the settings of the *private* chat with that user (chat id = user id); a chat that has no session yet is reported as defaults, and looking a user up never creates one. "Active" means seen since the last restart.
+**Assumptions.** `/admin long` exists because a whitelisted setting without a command could not be changed from the panel; it mirrors `/admin limit`. `/admin user` shows the settings of the *private* chat with that user (chat id = user id); a chat that has no session yet is reported as defaults, and looking a user up never creates one. "Active" means seen since the last restart.
 
 ## State model
 
@@ -261,6 +292,7 @@ The suite uses the standard library only (`unittest`) and runs in well under a s
 - **Rate-limit tests never sleep either.** The limiter takes an injectable clock (`RateLimiter(clock=FakeClock())`). One set of scenarios (limit boundary, expiry, notice once per window, what counts and what is free, allow-list first) is written against a small driver interface and runs unchanged on Telegram and on Bale, so identical behaviour is checked, not assumed. The concurrency tests make threads switch inside the critical section, so a missing lock fails the build instead of passing by luck.
 - **Search tests are offline end to end.** `tests/test_smart_search.py` runs the real pipeline, router and planner over scripted Groq and Gemini clients (the planner call is recognised by its system prompt) and a fake `requests`, through the real Telegram and Bale adapters. It checks both provider paths, failover with one search, history-aware prompts, every planner failure, the cache with a fake clock, rendering on both platforms, the exclusions, and that the planner is not an extra request for the rate limiter. The cache clock is injectable like the others.
 - **Admin-panel tests are offline and guarded.** `tests.helpers.isolate_admin_state` gives each test fresh stats, bans, runtime settings, limiter and search cache on one `FakeClock`, replaces the three tiny key requests with fakes, and fails the test if it tries to resolve a host name. Sentinel keys prove nothing leaks: no five-character window of any key may appear in a reply, a log line or an error entry. The Telegram and Bale scenarios (silence for non-admins, private chats only, the exemptions, `/id`, ban placement checked by recording the order allow-list → ban list → limiter) are written once against a driver interface, like the rate-limit ones. `test_admin_hooks.py` checks every counter hook, and scans the source to confirm that each counter name used exists. Counters, bans, key pools and settings also have concurrency tests that start their threads together on a barrier.
+- **Cost-guard tests are offline too.** `tests/test_output_caps.py` replaces the provider clients by fakes that record the request, so the `max_output_tokens` of every mode and of images and PDFs is read from what would have been sent, and feeds them responses with a finish reason (an enum-like object, strings, nothing) to check that a cut-off answer is returned, that a cap used up before any text fails over with its own error, and that the key pool does not rotate on it. The settings behind the caps are checked by re-importing `config` under a patched environment (`tests.helpers.ReloadedConfig`). `tests/test_long_cost.py` and `tests/test_rate_limit_exempt.py` check the weighted limiter on a fake clock (boundary, clamping, `retry_after` by hand-computed examples, one notice per window, a barrier-started concurrency test) and then run the same adapter scenarios on Telegram and on Bale. `tests/test_admin_cost_guards.py` covers `/admin long`, the whitelist ranges, reset and the exemption lines.
 - **Rotation tests never sleep.** They patch `key_pool.clock` with `tests.helpers.FakeClock` and advance it by hand, and the integration tests replace `time.sleep` with a function that fails, so any wait inside rotation breaks the build.
 
 | Test file | Tests | Focus |
@@ -271,14 +303,18 @@ The suite uses the standard library only (`unittest`) and runs in well under a s
 | `test_admin_hooks.py` | 24 | Counters and errors recorded by the router, planner, web service, pipeline and tools; hooks never break a request |
 | `test_key_pool.py` | 60 | Key parsing and merging, env overrides, error classification, round-robin, cooldowns, bounds, exhaustion, single key, logging, concurrency |
 | `test_web_service.py` | 75 | Search heuristics and skip rules, query building, TTL cache, result sources and their formatting, URL extraction, link prompt budget, `/read` |
+| `test_long_cost.py` | 53 | Weighted rate limit: slots, boundary, clamping, `retry_after`, notice once per window, concurrency; long mode, exam mode, commands and free actions on both platforms |
 | `test_telegram_handler.py` | 52 | Wiring, panel, reply rendering with plain-text fallback, documents, voice, photos |
 | `test_ratelimit_adapters.py` | 50 | The rate limit on both platforms with the same scenarios: boundary, expiry, notice once per window, isolation, what is counted and what is free, disabled mode, allow-list first |
 | `test_key_rotation.py` | 46 | Rotation at every call site: Groq chat and Whisper, Gemini text/image/PDF, `/arxiv_full`, Tavily; cross-provider failover |
 | `test_ratelimit.py` | 46 | The limiter itself: boundary, sliding window, user and platform isolation, disabled mode, notices, cleanup, concurrency, `RATE_LIMIT_*` settings |
+| `test_rate_limit_exempt.py` | 43 | Exempt ids and admins: the rule, the limiter, both adapters, allow-list and bans still applying, usage still recorded, output caps still applying, env parsing |
 | `test_search_planner.py` | 41 | Planner prompt and history, defensive JSON parsing, provider order, every fallback, skip rules, key rotation, settings |
 | `test_bale_handler.py` | 41 | Routing, voice duration units, media, transport, polling loop |
 | `test_ai_router.py` | 47 | Failover, multimodal routing, prompt assembly, web enrichment on both provider paths and in failover, exclusions |
 | `test_smart_search.py` | 38 | Planner → search → answer → sources end to end on both messengers, cache, exclusions, rate limit |
+| `test_output_caps.py` | 35 | Gemini caps per mode and for images and PDFs, answers cut off at a cap (Groq and Gemini), key pool not rotating on a cap, cap settings and their env parsing |
+| `test_admin_cost_guards.py` | 28 | `/admin long`, the two new whitelisted settings and `/admin reset`, exemption in `/admin user` and `/admin settings` |
 | `test_quiz_and_tools.py` | 20 | Quiz JSON contract and flow, tool registry |
 | `test_knowledge_service.py` | 19 | Wikipedia, ArXiv ids, `/arxiv`, `/arxiv_full` |
 | `test_formatters.py` | 14 | Message splitting, Markdown to Telegram HTML, truncation |
@@ -287,7 +323,7 @@ The suite uses the standard library only (`unittest`) and runs in well under a s
 | `test_session.py` | 10 | `Session`, `SessionStore` |
 | `test_security.py` | 14 | Authorization, redaction (including every rotated key) |
 | `test_entrypoint.py` | 8 | Health server, `main()` wiring, key-count startup log |
-| **Total** | **876** | |
+| **Total** | **1035** | |
 
 ## Extending the gateway
 
@@ -301,8 +337,8 @@ The suite uses the standard library only (`unittest`) and runs in well under a s
 3. Add a `call_<provider>` function that **raises on errors and on empty answers**, then extend the routing in `process_ai_query`.
 4. Add tests next to `FailoverTests`.
 
-**Add a messenger.** Create `bot/<name>_handler.py` with an app class: receive updates, call the right `is_authorized*` check, call `check_rate_limit(PLATFORM, user_id)` before every action that can spend provider quota (and send the notice when it asks for one), get a session with `sessions.get(PLATFORM, chat_id)`, then call `run_chat` or `run_tool` and render the reply within the platform's message limit. Also drop messages of banned users right after the allow-list (`bans.is_banned(PLATFORM, user_id)`), call `stats.touch(PLATFORM, user_id, chat_id)`, answer `/id` with the sender's id, and give `/admin` to `admin.handle(PLATFORM, user_id, chat_type, text)`, sending the reply only when it is not `None`. Start it from `main.py`. Nothing in `core/` or `services/` should need to change.
+**Add a messenger.** Create `bot/<name>_handler.py` with an app class: receive updates, call the right `is_authorized*` check, call `check_rate_limit(PLATFORM, user_id, long_mode=is_long_request(sessions.peek(PLATFORM, chat_id)))` before every action that ends in `run_chat` and `check_rate_limit(PLATFORM, user_id)` before every other action that can spend provider quota (and send the notice when it asks for one), get a session with `sessions.get(PLATFORM, chat_id)`, then call `run_chat` or `run_tool` and render the reply within the platform's message limit. Also drop messages of banned users right after the allow-list (`bans.is_banned(PLATFORM, user_id)`), call `stats.touch(PLATFORM, user_id, chat_id)`, answer `/id` with the sender's id, and give `/admin` to `admin.handle(PLATFORM, user_id, chat_type, text)`, sending the reply only when it is not `None`. Start it from `main.py`. Nothing in `core/` or `services/` should need to change.
 
 ## Known trade-offs
 
-Sessions, key cooldowns, rate-limit counters and the admin panel's statistics, bans and runtime settings live in memory, Bale updates are handled one at a time, and images and PDFs have no failover. Each has a planned next step in the README's [Trade-offs and Roadmap](../README.md#trade-offs-and-roadmap).
+Sessions, key cooldowns, rate-limit counters and the admin panel's statistics, bans and runtime settings live in memory, Bale updates are handled one at a time, and images and PDFs have no failover. Each has a planned next step in the README's [Trade-offs and Roadmap](../README.md#trade-offs-and-roadmap), as do the coarse spots of the cost guards (`/debug` is not weighted, the Gemini caps are not changeable at runtime, a cut-off answer is not marked).

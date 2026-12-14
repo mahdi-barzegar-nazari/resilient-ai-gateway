@@ -16,7 +16,7 @@ import config
 from bot import messages
 from core import admin, bans, stats
 from core.pipeline import run_chat
-from core.ratelimit import check_rate_limit, is_metered_tool
+from core.ratelimit import check_rate_limit, is_long_request, is_metered_tool
 from core.session import PLATFORM_TELEGRAM, SETTING_ACTIONS, sessions
 from services import clients, quiz_service
 from services.ai_router import quick_web_answer
@@ -55,17 +55,25 @@ def _authorized(handler):
     return wrapper
 
 
-def _rate_limited(handler):
-    """Count the message against the user's rate limit before the handler downloads or calls anything.
+def _rate_limiting(weighted):
+    """Build a decorator that counts the message against the user's rate limit before the handler downloads or calls anything.
 
-    Stack it *under* ``_authorized`` so that the allow-list is checked first.
+    ``weighted`` marks a handler that answers through the chat pipeline (``run_chat``): in long mode such a request costs
+    ``LONG_MODE_COST`` slots instead of one. Stack the decorator *under* ``_authorized`` so that the allow-list is checked first.
     """
-    @functools.wraps(handler)
-    def wrapper(self, message):
-        if not self._within_limit(message.from_user.id, message):
-            return None
-        return handler(self, message)
-    return wrapper
+    def decorator(handler):
+        @functools.wraps(handler)
+        def wrapper(self, message):
+            long_mode = weighted and self._chat_is_long(message.chat.id)
+            if not self._within_limit(message.from_user.id, message, long_mode):
+                return None
+            return handler(self, message)
+        return wrapper
+    return decorator
+
+
+_rate_limited = _rate_limiting(weighted=False)       # tools that never use the long-mode output cap
+_rate_limited_chat = _rate_limiting(weighted=True)   # voice, photos, PDFs: they end in run_chat
 
 
 def quiz_keyboard(quiz_id):
@@ -168,9 +176,13 @@ class TelegramApp:
     def _session(self, chat_id):
         return sessions.get(PLATFORM_TELEGRAM, chat_id)
 
-    def _within_limit(self, user_id, message):
+    def _chat_is_long(self, chat_id):
+        """True when a chat-pipeline request of this chat would run with the long-mode output cap (never creates a session)."""
+        return is_long_request(sessions.peek(PLATFORM_TELEGRAM, chat_id))
+
+    def _within_limit(self, user_id, message, long_mode=False):
         """True when this request may proceed. Otherwise it is dropped, with one notice per window."""
-        decision = check_rate_limit(PLATFORM_TELEGRAM, user_id)
+        decision = check_rate_limit(PLATFORM_TELEGRAM, user_id, long_mode=long_mode)
         if decision.notify:
             self.reply(message, messages.rate_limited_text(decision.retry_after))
         return decision.allowed
@@ -376,7 +388,7 @@ class TelegramApp:
 
     # ------------------------------------------------------------ media
     @_authorized
-    @_rate_limited
+    @_rate_limited_chat
     def on_document(self, message):
         chat_id = message.chat.id
         doc = message.document
@@ -411,7 +423,7 @@ class TelegramApp:
         )
 
     @_authorized
-    @_rate_limited
+    @_rate_limited_chat
     def on_voice(self, message):
         is_voice = message.voice is not None
         media = message.voice or message.audio
@@ -436,7 +448,7 @@ class TelegramApp:
         self.answer(message, text)
 
     @_authorized
-    @_rate_limited
+    @_rate_limited_chat
     def on_photo(self, message):
         chat_id = message.chat.id
         if not clients.gemini_client:
@@ -471,6 +483,6 @@ class TelegramApp:
                 self.reply(message, result[1], escape=True, reply_markup=quiz_next_keyboard())
                 return
         # Grading a quiz answer is local and free, so it is decided above; everything else goes to the AI.
-        if not self._within_limit(message.from_user.id, message):
+        if not self._within_limit(message.from_user.id, message, self._chat_is_long(message.chat.id)):
             return
         self.answer(message, message.text)

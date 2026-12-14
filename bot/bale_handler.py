@@ -13,7 +13,7 @@ import config
 from bot import messages
 from core import admin, bans, stats
 from core.pipeline import run_chat
-from core.ratelimit import check_rate_limit, is_metered_tool
+from core.ratelimit import check_rate_limit, is_long_request, is_metered_tool
 from core.session import PLATFORM_BALE, sessions
 from services import clients, quiz_service
 from services.audio_service import audio_filename, transcribe_audio
@@ -116,9 +116,13 @@ class BaleApp:
     def _session(self, chat_id):
         return sessions.get(PLATFORM_BALE, chat_id)
 
-    def _within_limit(self, chat_id, user_id):
+    def _chat_is_long(self, chat_id):
+        """True when a chat-pipeline request of this chat would run with the long-mode output cap (never creates a session)."""
+        return is_long_request(sessions.peek(PLATFORM_BALE, chat_id))
+
+    def _within_limit(self, chat_id, user_id, long_mode=False):
         """True when this request may proceed. Otherwise it is dropped, with one notice per window."""
-        decision = check_rate_limit(PLATFORM_BALE, user_id)
+        decision = check_rate_limit(PLATFORM_BALE, user_id, long_mode=long_mode)
         if decision.notify:
             self.send(chat_id, messages.rate_limited_text(decision.retry_after))
         return decision.allowed
@@ -267,7 +271,7 @@ class BaleApp:
         stats.touch(PLATFORM_BALE, from_user_id, chat_id)
 
         # Voice, photos and documents all reach a provider: count them before anything is downloaded.
-        if not user_text and (voice or photos or document) and not self._within_limit(chat_id, from_user_id):
+        if not user_text and (voice or photos or document) and not self._within_limit(chat_id, from_user_id, self._chat_is_long(chat_id)):
             return
 
         session = self._session(chat_id)
@@ -301,7 +305,7 @@ class BaleApp:
             return
 
         # Free text and unknown commands go to the AI. Quiz grading and the commands above are free.
-        if not self._within_limit(chat_id, from_user_id):
+        if not self._within_limit(chat_id, from_user_id, self._chat_is_long(chat_id)):
             return
         self.answer(chat_id, user_text)
 

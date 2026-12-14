@@ -37,6 +37,26 @@ services:
         value: "20"
       - key: RATE_LIMIT_WINDOW_SECONDS
         value: "60"
+      # A request made in long mode uses this many slots of the rate-limit window (never more than RATE_LIMIT_MAX). 1 = no weighting.
+      - key: LONG_MODE_COST
+        value: "3"
+      # Optional: numeric ids that skip the rate limiter only (separate id spaces). Admins above are always exempt as well;
+      # the allow-list and the ban list still apply to everyone.
+      - key: RATE_LIMIT_EXEMPT_TELEGRAM_IDS
+        sync: false
+      - key: RATE_LIMIT_EXEMPT_BALE_IDS
+        sync: false
+      # Output-token caps (cost guard). On Gemini "thinking" models the cap also counts thinking tokens, so keep it generous.
+      - key: LONG_MODE_MAX_TOKENS
+        value: "4096"
+      - key: GEMINI_EXAM_MAX_TOKENS
+        value: "4096"
+      - key: GEMINI_NORMAL_MAX_TOKENS
+        value: "8192"
+      - key: GEMINI_LONG_MAX_TOKENS
+        value: "16384"
+      - key: GEMINI_MEDIA_MAX_TOKENS
+        value: "12288"
       # Smart web search: a small model call decides whether a message needs fresh web data.
       - key: SEARCH_PLANNER_ENABLED
         value: "true"

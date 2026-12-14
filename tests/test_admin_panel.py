@@ -22,7 +22,8 @@ TEXT_SENTINEL = "MESSAGE-TEXT-SENTINEL-do-not-print"
 # Every sub-command with arguments that are valid, so each one can be run against a populated panel.
 VALID_COMMANDS = [
     "", "stats", "keys", "keys test", "keys test groq", "keys reset", "users", "users 3", "user tg 111", "user bale 222",
-    "settings", "search on", "search off", "search clear", "limit 10", "limit 10 30", "reset", "unlimit tg 111", "ban tg 111",
+    "settings", "search on", "search off", "search clear", "limit 10", "limit 10 30", "long 2048", "long 2048 5", "reset",
+    "unlimit tg 111", "ban tg 111",
     "ban bale 222 5", "unban tg 111", "bans", "errors", "errors 3",
 ]
 
@@ -35,6 +36,8 @@ BAD_ARGUMENTS = {
     "settings": ["settings x"],
     "search": ["search", "search maybe", "search on off", "search ON1"],
     "limit": ["limit", "limit abc", "limit -1", "limit 1001", "limit 5 0", "limit 5 86401", "limit 5 abc", "limit 1 2 3", "limit 1e3"],
+    "long": ["long", "long abc", "long 255", "long 65537", "long -1", "long 1e3", "long ٥٠٠", "long 2048 0", "long 2048 101",
+             "long 2048 abc", "long 2048 -1", "long 2048 1 2"],
     "reset": ["reset now"],
     "unlimit": ["unlimit", "unlimit tg", "unlimit x 1", "unlimit tg abc", "unlimit tg 0", "unlimit tg 1 2"],
     "ban": ["ban", "ban tg", "ban tg abc", "ban x 1", "ban tg 0", "ban tg 1 0", "ban tg 1 1441", "ban tg 1 abc", "ban tg 1 5 6",

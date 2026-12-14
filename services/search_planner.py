@@ -35,6 +35,7 @@ SearchPlan = namedtuple("SearchPlan", "search query how")
 OBVIOUS, PLANNER, KEYWORDS = "obvious", "planner", "keywords"
 
 PLANNER_MAX_TOKENS = 256        # the answer is one short JSON object; the rest is headroom for a model that "thinks" first
+PLANNER_GEMINI_MAX_TOKENS = 1024  # Gemini counts thinking tokens towards its cap, so it gets more room than Groq
 HISTORY_MESSAGE_CHARS = 300     # every history message is clipped, so the prompt stays tiny
 LATEST_MESSAGE_CHARS = 600
 
@@ -154,6 +155,7 @@ def _ask_gemini(system, user, timeout):
         config=types.GenerateContentConfig(
             system_instruction=system,
             temperature=0,
+            max_output_tokens=PLANNER_GEMINI_MAX_TOKENS,
             http_options=types.HttpOptions(timeout=int(timeout * 1000)),
         ),
     )

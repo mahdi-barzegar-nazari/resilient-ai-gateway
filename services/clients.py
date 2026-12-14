@@ -20,6 +20,7 @@ import config
 from groq import Groq
 from google import genai
 from google.genai import types
+from services import truncation
 from services.key_pool import EMPTY_ANSWER, KeyPool
 
 
@@ -36,11 +37,12 @@ def _empty_groq_answer(resp):
         text = resp.choices[0].message.content
     except (AttributeError, IndexError, TypeError):
         return EMPTY_ANSWER
-    return None if (text or "").strip() else EMPTY_ANSWER
+    # An empty answer that stopped at the output cap is not the key's fault: every other key would hit the same cap.
+    return None if ((text or "").strip() or truncation.groq_hit_cap(resp)) else EMPTY_ANSWER
 
 
 def _empty_gemini_answer(resp):
-    return None if (getattr(resp, "text", None) or "").strip() else EMPTY_ANSWER
+    return None if ((getattr(resp, "text", None) or "").strip() or truncation.gemini_hit_cap(resp)) else EMPTY_ANSWER
 
 
 def _rotating(pool, by_key, invoke, check=None):

@@ -27,7 +27,7 @@ A cross-platform **Telegram + Bale** AI assistant that keeps answering when a pr
 
 It is designed as a **network-boundary gateway**: users on a restricted national network talk to a domestic messenger, and this server, running outside, talks to the international AI APIs and websites on their behalf.
 
-The codebase is layered (`bot → core → services → utils`), every behaviour listed below is pinned by an offline regression test, and the whole suite of 876 tests runs in well under a second with no API keys.
+The codebase is layered (`bot → core → services → utils`), every behaviour listed below is pinned by an offline regression test, and the whole suite of 1035 tests runs in well under a second with no API keys.
 
 ## Features
 
@@ -38,9 +38,14 @@ The codebase is layered (`bot → core → services → utils`), every behaviour
 - **Several API keys per provider.** `GROQ_API_KEYS`, `GEMINI_API_KEYS` and `TAVILY_API_KEYS` take comma-separated
   keys; requests rotate round-robin, and a key that is rate limited, times out or fails is skipped for a while.
   One key behaves exactly as before.
-- **Per-user rate limiting.** Each user gets 20 AI-consuming requests per 60 seconds (`RATE_LIMIT_MAX`,
-  `RATE_LIMIT_WINDOW_SECONDS`; `0` turns it off), counted separately on Telegram and Bale. Over the limit, the user
-  gets one short notice with the seconds to wait; commands that cost no quota are never counted.
+- **Per-user rate limiting.** Each user gets 20 slots per 60 seconds (`RATE_LIMIT_MAX`,
+  `RATE_LIMIT_WINDOW_SECONDS`; `0` turns it off), counted separately on Telegram and Bale. A normal request takes one
+  slot; a request made in long mode takes `LONG_MODE_COST` (3). Over the limit, the user gets one short notice with the
+  seconds to wait; commands that cost no quota are never counted. Ids in `RATE_LIMIT_EXEMPT_TELEGRAM_IDS` /
+  `RATE_LIMIT_EXEMPT_BALE_IDS`, and admins, skip the limiter (and only the limiter).
+- **Cost guards for long outputs.** Every Gemini call has an output-token cap per mode (exam, normal, long, and one for
+  images and PDFs), as Groq already had, and long mode costs more of the rate limit. An answer that stops at a cap is
+  delivered as the partial text it is, never treated as an empty failure.
 - **Operator admin panel.** A private, plain-text `/admin` command for the ids in `ADMIN_TELEGRAM_IDS` and
   `ADMIN_BALE_IDS` (off while both are empty): live counters, API-key status with a one-request-per-key test, top users,
   runtime switches for the search planner and the rate limit, temporary bans and a redacted error log. It changes things
@@ -52,7 +57,7 @@ The codebase is layered (`bot → core → services → utils`), every behaviour
   source links under «منابع:». If the planner fails, the old keyword heuristic takes over.
 - **Message-safe output.** Code-fence-aware chunking, HTML escaping with plain-text fallback.
 - **Privacy-first defaults.** Conversation memory is **off** until the user opts in; secrets are redacted from every log line.
-- **Tested without the network.** 876 unit tests run in well under a second, with no API keys.
+- **Tested without the network.** 1035 unit tests run in well under a second, with no API keys.
 
 ### Capabilities
 
@@ -71,7 +76,8 @@ The codebase is layered (`bot → core → services → utils`), every behaviour
 | Exam mode (single-line answer-sheet output) | ✅ | ✅ | Dedicated prompt + low temperature |
 | Inline-keyboard control panel | ✅ | — | Telegram only |
 | Allow-list access control | ✅ | ✅ | `ALLOWED_USERS` |
-| Per-user rate limit (sliding window) | ✅ | ✅ | `core/ratelimit.py` |
+| Per-user rate limit (sliding window, long mode weighted, exempt ids) | ✅ | ✅ | `core/ratelimit.py` |
+| Output-token caps per mode on Groq and Gemini | ✅ | ✅ | `services/ai_router.py` |
 
 ## Quickstart
 
@@ -107,6 +113,10 @@ Each provider also accepts several keys (`GROQ_API_KEYS`, `GEMINI_API_KEYS`, `TA
 | `ALLOWED_USERS` | recommended | Comma-separated numeric ids; empty = open to everyone |
 | `ADMIN_TELEGRAM_IDS` `ADMIN_BALE_IDS` | optional | Comma-separated numeric ids allowed to use the private `/admin` panel. The two platforms have separate id spaces. Both empty = panel disabled for everyone. See [Admin panel](#admin-panel). |
 | `RATE_LIMIT_MAX` `RATE_LIMIT_WINDOW_SECONDS` | optional | Per-user rate limit: AI-consuming requests allowed per window, counted separately for each platform (defaults: 20 per 60 s). `RATE_LIMIT_MAX=0` turns it off. |
+| `LONG_MODE_COST` | optional | Slots of the rate-limit window that one request made in long mode uses instead of one (default 3, at least 1, never more than `RATE_LIMIT_MAX`, so long mode always stays possible). `1` = no weighting. Exam mode and every command still cost one slot. Also changeable at runtime with `/admin long`. |
+| `RATE_LIMIT_EXEMPT_TELEGRAM_IDS` `RATE_LIMIT_EXEMPT_BALE_IDS` | optional | Comma-separated numeric ids that skip the rate limiter and nothing else: the allow-list and the ban list still apply, their usage is still counted for the admin panel, and the output caps still apply. Ids in `ADMIN_TELEGRAM_IDS` / `ADMIN_BALE_IDS` are always exempt as well. |
+| `LONG_MODE_MAX_TOKENS` | optional | Groq output cap in long mode (default 4096, at least 256). Also changeable at runtime with `/admin long`. |
+| `GEMINI_EXAM_MAX_TOKENS` `GEMINI_NORMAL_MAX_TOKENS` `GEMINI_LONG_MAX_TOKENS` `GEMINI_MEDIA_MAX_TOKENS` | optional | Gemini output caps for exam, normal and long mode and for images and PDFs (defaults 4096, 8192, 16384 and 12288; at least 256 each; a media call uses the larger of its mode's cap and the media cap). Gemini counts its thinking tokens against the cap, so keep them generous. |
 | `MODEL_FAST` `MODEL_SMART` `MODEL_GEMINI` `MODEL_WHISPER` | optional | Override the default model names |
 | `WHISPER_LANGUAGE` | optional | Default `fa`; empty string = auto-detect |
 | `PORT` | optional | Health-check server port (default 8080) |
@@ -140,7 +150,7 @@ mock a call fails loudly instead of hanging. CI runs the suite on Python 3.10 �
 ├── core/
 │   ├── session.py             # Session + SessionStore (per platform and chat)
 │   ├── pipeline.py            # run_chat: links → router → memory
-│   ├── ratelimit.py           # per-user rate limit (sliding window)
+│   ├── ratelimit.py           # per-user rate limit (sliding window, long mode weighted, exempt ids)
 │   ├── admin.py               # /admin panel: access check, commands, runtime settings (shared by both messengers)
 │   ├── stats.py               # in-memory counters, per-user usage, error log (bounded, thread-safe)
 │   ├── bans.py                # temporary in-memory bans set from the admin panel
@@ -152,6 +162,7 @@ mock a call fails loudly instead of hanging. CI runs the suite on Python 3.10 �
 │   ├── clients.py             # SDK clients (incl. long-timeout PDF client)
 │   ├── key_pool.py            # API-key rotation: round-robin, cooldowns
 │   ├── key_check.py           # one tiny request per key, for /admin keys test
+│   ├── truncation.py          # did a provider stop at its output cap? (shared by the router and the key pool)
 │   ├── web_service.py         # search, result cache, sources, link extraction, /read
 │   ├── audio_service.py       # Whisper transcription
 │   ├── media_service.py       # image and PDF prompts/metadata
@@ -163,7 +174,7 @@ mock a call fails loudly instead of hanging. CI runs the suite on Python 3.10 �
 │   ├── formatters.py          # chunking, HTML conversion, truncation
 │   ├── security.py            # allow-list, secret redaction
 │   └── log.py                 # redacting log formatter
-├── tests/                     # 876 offline unit tests
+├── tests/                     # 1035 offline unit tests
 ├── docs/                      # architecture notes, banner
 ├── Dockerfile · render.yaml · .env.example
 ├── .github/                   # CI workflow, Dependabot
@@ -177,7 +188,7 @@ flowchart TD
 
     TG --> AUTH["Allow-list check"]
     BL --> AUTH
-    AUTH --> LIMIT["Per-user rate limit<br/>(counts AI-consuming actions only)"]
+    AUTH --> LIMIT["Per-user rate limit<br/>(AI-consuming actions only; long mode costs more, exempt ids skip it)"]
     LIMIT --> ROUTE{"Message type"}
 
     ROUTE -->|"voice"| STT["audio_service<br/>Whisper via Groq"]
@@ -224,11 +235,11 @@ Dependencies point one way: `bot → core → services → utils / config`. The 
 ### Life of a message
 
 1. The adapter (`bot/`) receives the update. `/id` (everyone) and `/admin` (admins only) are answered first; every other message is checked against the **allow-list** and then the temporary **ban list**, where a banned user is dropped silently.
-2. Each request that can spend provider quota (free text, voice, images, PDFs and every command that calls Groq, Gemini or Tavily) is counted against the user's **rate limit**. Over the limit, the user gets one short notice and the request stops there: nothing is downloaded and no provider is called.
+2. Each request that can spend provider quota (free text, voice, images, PDFs and every command that calls Groq, Gemini or Tavily) is counted against the user's **rate limit**. Over the limit, the user gets one short notice and the request stops there: nothing is downloaded and no provider is called. A request made in long mode takes `LONG_MODE_COST` slots instead of one, and exempt ids skip the limiter (the allow-list and the ban list were applied before it).
 3. Voice is transcribed, images and PDFs become multimodal input, and commands go to the tools.
 4. `core.pipeline.run_chat` extracts and summarises links (not in exam mode, not for media).
 5. `ai_router` asks the search planner whether the message needs fresh web data (never in exam mode, for link summaries, images or PDFs). If it does, one cached search is made and its results join the prompt.
-6. The router sends that prompt to the selected provider and replays it, web data included, on the other one on failure.
+6. The router sends that prompt to the selected provider and replays it, web data included, on the other one on failure. Every provider call carries an output-token cap for its mode; an answer that stops at the cap is returned as the partial text it is.
 7. When web results were used, up to three source links are appended under the answer (never in exam mode, never stored in memory).
 8. The output is escaped, split on line boundaries without breaking code fences, and sent.
 
@@ -319,14 +330,18 @@ key of every list is redacted.
 → `services/key_pool.py`, `services/clients.py` · `tests/test_key_pool.py`, `tests/test_key_rotation.py`
 
 **13. Per-user rate limiting that both messengers share.**
-`core/ratelimit.py` keeps a sliding-window log per `(platform, user id)`: 20 requests per 60 s by default, one lock,
+`core/ratelimit.py` keeps a sliding-window log per `(platform, user id)`: 20 slots per 60 s by default, one lock,
 an injectable clock, and only *accepted* requests recorded, so spamming never extends a block. The adapters call it
 right after the allow-list and before any download or provider call, and only for actions that can spend quota:
 free text, voice, photos, PDFs and the commands that call Groq, Gemini or Tavily. `/start`, the panel, settings,
 `/clear`, quiz grading, `/quiz_stop`, `/wiki` and `/arxiv` are free. An over-limit user gets one Persian notice per
 window with the seconds to wait, then silence. Entries are swept out once their window and notice cooldown are over,
 so memory follows the users active in the last minute, not everyone ever seen.
-→ `core/ratelimit.py`, `bot/telegram_handler.py` and `bot/bale_handler.py` (`_within_limit`) · `tests/test_ratelimit.py`, `tests/test_ratelimit_adapters.py`
+A request made in long mode is *weighted*: it takes `LONG_MODE_COST` slots (3 by default, clamped to `RATE_LIMIT_MAX` so
+long mode never becomes impossible) and stores that many timestamps, so expiry, the usage count and `retry_after` stay
+exact without special cases. Exam mode and commands still take one slot. Exempt ids (`RATE_LIMIT_EXEMPT_*_IDS`) and admins
+skip only this limiter; their requests are still counted for the admin panel.
+→ `core/ratelimit.py`, `bot/telegram_handler.py` and `bot/bale_handler.py` (`_within_limit`) · `tests/test_ratelimit.py`, `tests/test_ratelimit_adapters.py`, `tests/test_long_cost.py`, `tests/test_rate_limit_exempt.py`
 
 **14. Web search that decides for itself.**
 A keyword list cannot tell "قیمت دلار" from "explain price theory", knows nothing about follow-ups, and used to run on
@@ -342,6 +357,19 @@ An answer that used web data gets up to three plain-text source links under «م
 not counted as an extra request by the rate limiter.
 → `services/search_planner.py`, `services/web_service.py`, `services/ai_router.py`, `core/pipeline.py` · `tests/test_search_planner.py`, `tests/test_smart_search.py`
 
+**15. Cost guards for long outputs.**
+In long mode a user could ask for very large answers again and again: Groq had an output cap, Gemini had none, and the rate
+limiter counted every request as one slot whatever its size. Now every Gemini call sends `max_output_tokens` for its mode
+(defaults: exam 4096, normal 8192, long 16384, and at least 12288 for images and PDFs; each has an environment override),
+and a request made in long mode takes `LONG_MODE_COST` slots of the rate-limit window (challenge 13).
+Reasoning models count their thinking tokens against the cap. The default `gemini-3.5-flash-lite` thinks only a little by
+default, but `MODEL_GEMINI` can name a model that thinks much more, so the defaults are generous: a cap that is too low
+would be used up before the first word of the answer and look like an empty failure. An answer that stops at a cap
+(`finish_reason` `length` on Groq, `MAX_TOKENS` on Gemini) is returned as the partial text it is, with no failover and no
+note. Only a cap that was used up before any visible text is a failure; it gets its own clear error, the provider
+failover takes over, and the key pool does not rotate keys on it because every other key would hit the same cap.
+→ `services/ai_router.py`, `services/truncation.py`, `services/clients.py`, `config.py` · `tests/test_output_caps.py`
+
 ## Commands
 
 | Command | What it does |
@@ -350,7 +378,7 @@ not counted as an extra request by the rate limiter.
 | `/fast` `/smart` `/gemini` | Choose the engine |
 | `/memory_on` `/memory_off` `/clear` | Conversation memory (off by default) |
 | `/exam_on` `/exam_off` | Single-line "answer sheet" output for language tests |
-| `/long_on` `/long_off` | Long, complete output (full code files) |
+| `/long_on` `/long_off` | Long, complete output (full code files); each request in this mode costs `LONG_MODE_COST` rate-limit slots |
 | `/debug <error or code>` | Root cause → step-by-step fix → corrected code → prevention |
 | `/read <url>` | Cleaned full text of a page (text proxy for blocked sites) |
 | `/wiki <topic>` | Full Wikipedia article text (Persian or English) |
@@ -363,13 +391,13 @@ not counted as an extra request by the rate limiter.
 | `/web <query>`, `/testweb` | Telegram only: force a live web answer / inspect raw search output |
 | `/id` | Your own numeric id, for `ALLOWED_USERS` or the admin lists. Open to everyone, free, never counted |
 
-Free-text questions search the web by themselves when they need fresh data; `/web` always does, with Gemini, and is unchanged. Free text, voice notes, images, PDFs and every command that calls Groq, Gemini or Tavily count towards the per-user rate limit. `/start`, `/panel`, the settings commands, `/clear`, quiz answers, `/quiz_stop`, `/wiki` and `/arxiv` do not.
+Free-text questions search the web by themselves when they need fresh data; `/web` always does, with Gemini, and is unchanged. Free text, voice notes, images, PDFs and every command that calls Groq, Gemini or Tavily count towards the per-user rate limit. `/start`, `/panel`, the settings commands, `/clear`, quiz answers, `/quiz_stop`, `/wiki` and `/arxiv` do not. A request made while long mode is on takes `LONG_MODE_COST` slots instead of one; exam mode and the commands above take one (`/debug` always answers at long length but is charged one slot, see the roadmap).
 
 ### Admin panel
 
 A small operator panel for whoever runs the bot. It is written once, in `core/admin.py`, and driven by plain-text commands, so Telegram and Bale behave identically; replies are Persian plain text. It is deliberately **not** listed in `/help`, the welcome text, the button panel or the table above.
 
-**Who can use it.** Put numeric user ids in `ADMIN_TELEGRAM_IDS` and `ADMIN_BALE_IDS` (comma-separated; the two platforms have separate id spaces, and the public `/id` command shows anyone their own id). With both empty the panel is off for everyone. `/admin` is answered only in a **private chat** and only for an admin id of that platform. For anyone else it is silently ignored: no reply, nothing forwarded to the AI, nothing counted as a request. Admins do not have to be in `ALLOWED_USERS`, and admin commands are exempt from the rate limiter and the ban list.
+**Who can use it.** Put numeric user ids in `ADMIN_TELEGRAM_IDS` and `ADMIN_BALE_IDS` (comma-separated; the two platforms have separate id spaces, and the public `/id` command shows anyone their own id). With both empty the panel is off for everyone. `/admin` is answered only in a **private chat** and only for an admin id of that platform. For anyone else it is silently ignored: no reply, nothing forwarded to the AI, nothing counted as a request. Admins do not have to be in `ALLOWED_USERS`, and admin commands are exempt from the rate limiter and the ban list. Admin ids also skip the rate limiter in their normal chats, like the ids in `RATE_LIMIT_EXEMPT_TELEGRAM_IDS` / `RATE_LIMIT_EXEMPT_BALE_IDS`, but the allow-list and the ban list still apply there.
 
 | Command | What it shows or does |
 |---|---|
@@ -379,22 +407,23 @@ A small operator panel for whoever runs the bot. It is written once, in `core/ad
 | `/admin keys test [groq\|gemini\|tavily]` | One tiny real request per key: OK, rate-limited or invalid, and the cooldown state is updated to match (this spends a little quota) |
 | `/admin keys reset` | End every key cooldown |
 | `/admin users [N]` | Top N users by request count (default 10, max 25) |
-| `/admin user <tg\|bale> <id>` | Requests (total and in the current window), blocks, last seen, ban status, and that chat's model, memory and exam mode. Ids and counts only |
-| `/admin settings` | Runtime values next to the environment defaults |
+| `/admin user <tg\|bale> <id>` | Requests (total and slots used in the current window), blocks, last seen, whether the user is exempt from the rate limit, ban status, and that chat's model, memory and exam mode. Ids and counts only |
+| `/admin settings` | Runtime values next to the environment defaults, and how many exempt ids are configured per platform (a count, never the ids) |
 | `/admin search on\|off`, `/admin search clear` | Switch the search planner (`SEARCH_PLANNER_ENABLED`) / empty the search cache |
 | `/admin limit <max> [window_seconds]` | Change `RATE_LIMIT_MAX` (0 to 1000, `0` = off) and `RATE_LIMIT_WINDOW_SECONDS` (1 to 86400) |
+| `/admin long <max_tokens> [cost]` | Change `LONG_MODE_MAX_TOKENS` (256 to 65536, the Groq cap in long mode) and, optionally, `LONG_MODE_COST` (1 to 100 rate-limit slots per long-mode request) |
 | `/admin reset` | Put every runtime setting back to its environment value |
 | `/admin unlimit <tg\|bale> <id>` | Clear one user's rate-limit state |
 | `/admin ban <tg\|bale> <id> [minutes]`, `/admin unban <tg\|bale> <id>`, `/admin bans` | Temporary ban (default 60, max 1440 minutes): the user's messages are dropped silently right after the allow-list and before the rate limiter. `bans` lists the active ones with minutes left |
 | `/admin errors [N]` | The last N (default 10, max 20) errors and failovers: time, component, short redacted message. No user text |
 
-**What it cannot do.** Every change is process-local and lost on restart, and every reply says so. Only the three settings above can be changed (a whitelist). The panel cannot show or change keys, tokens or the allow-list, cannot read any message text, cannot message users (no broadcast) and cannot ban permanently. Counters, per-user usage, bans and the error log are in memory and bounded (5000 users, 5000 chats, 100 errors, 1000 bans). Every admin action is logged with the admin's id, the action and its arguments, never a secret, and bad arguments get a short usage line. With a single key per provider there is nothing to rotate, so key cooldowns are informational. `/admin user` reads the settings of the private chat with that user. `keys test` runs on the handler thread, so on Bale (one polling loop) it pauses other Bale updates for a few seconds.
+**What it cannot do.** Every change is process-local and lost on restart, and every reply says so. Only five settings can be changed (a whitelist): `SEARCH_PLANNER_ENABLED`, `RATE_LIMIT_MAX`, `RATE_LIMIT_WINDOW_SECONDS`, `LONG_MODE_MAX_TOKENS` and `LONG_MODE_COST`. The Gemini caps and the exempt id lists are environment-only. The panel cannot show or change keys, tokens or the allow-list, cannot read any message text, cannot message users (no broadcast) and cannot ban permanently. Counters, per-user usage, bans and the error log are in memory and bounded (5000 users, 5000 chats, 100 errors, 1000 bans). Every admin action is logged with the admin's id, the action and its arguments, never a secret, and bad arguments get a short usage line. With a single key per provider there is nothing to rotate, so key cooldowns are informational. `/admin user` reads the settings of the private chat with that user. `keys test` runs on the handler thread, so on Bale (one polling loop) it pauses other Bale updates for a few seconds.
 
 ## Quality Gates
 
 | Gate | Tool | Where it runs |
 | :--- | :--- | :--- |
-| 876 offline unit tests, no network and no API keys | `unittest` (Python 3.10 to 3.12) | CI, local |
+| 1035 offline unit tests, no network and no API keys | `unittest` (Python 3.10 to 3.12) | CI, local |
 | Every module byte-compiles | `compileall` | CI |
 | Lint for likely bugs: pycodestyle, Pyflakes and bugbear rules (`E`, `F`, `W`, `B`), no auto-formatting | [Ruff](https://docs.astral.sh/ruff/) (`ruff check .`) | CI (Python 3.12), local |
 | Secret redaction in errors and logs | [`tests/test_security.py`](./tests/test_security.py) | CI |
@@ -408,6 +437,7 @@ Static type checking is not configured yet; see the roadmap.
 - [ ] **Bale updates are handled sequentially.** A slow model call delays other Bale users. Next step: a per-chat worker pool.
 - [ ] **Images and PDFs are Gemini-only**, so they have no failover. PDFs are uploaded inline (15 MB cap); the Files API would lift that.
 - [ ] **Key cooldowns are in memory and per key, not per model.** They reset on restart, and a rate limit on one Groq model (or on Whisper) also rests the key for the others. Next step: track cooldowns per `(key, model)`, and share them between instances if the bot ever scales out.
+- [ ] **Cost guards are coarse.** `/debug` always answers at long length but is charged one rate-limit slot (weighting it would change every existing `/debug` limit), the Gemini caps are environment-only (the panel changes the Groq long-mode cap), and an answer cut off at a cap carries no visible marker. Next step: charge `/debug` like long mode, expose the Gemini long cap in the panel, and mark a cut-off answer.
 - [ ] **Static typing.** Add a static type checker to CI.
 
 ## Security
@@ -415,6 +445,7 @@ Static type checking is not configured yet; see the roadmap.
 - Keep `.env` out of version control (it is in `.gitignore`); rotate any token that was ever committed.
 - Set `ALLOWED_USERS` on any public deployment: every message costs provider quota. The per-user rate limit (on by default) caps how fast each user can spend it, but it does not replace the allow-list.
 - The admin panel is off until you list admin ids, answers only those ids in a private chat, and is silent for everybody else. List only accounts you control. It never shows keys, tokens or message text; see [Admin panel](#admin-panel) and [`SECURITY.md`](./SECURITY.md).
+- Exempt ids (`RATE_LIMIT_EXEMPT_*_IDS`) skip the rate limiter, so list only accounts you control. They are still bound by the allow-list, the ban list and the output-token caps, so every request they make has a bounded cost, but the number of requests is no longer limited.
 - Page text fetched from links is treated as untrusted data in the prompt; it is still model input, so do not give this bot tools that can act on the outside world without further hardening.
 - Report vulnerabilities privately, as described in [`SECURITY.md`](./SECURITY.md).
 
