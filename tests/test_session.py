@@ -27,7 +27,8 @@ class SessionTests(unittest.TestCase):
         s = Session()
         for on, off, attr in (("memory_on", "memory_off", "memory_on"),
                               ("exam_on", "exam_off", "exam_mode"),
-                              ("long_on", "long_off", "long_mode")):
+                              ("long_on", "long_off", "long_mode"),
+                              ("tag_on", "tag_off", "show_model")):
             s.apply_action(on)
             self.assertTrue(getattr(s, attr), on)
             s.apply_action(off)

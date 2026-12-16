@@ -9,6 +9,7 @@ First public release.
 
 ### Added
 
+- Model tag, off by default: `/tag_on` ends every chat answer with a fixed line such as `🧠 Gemini` (or the Groq model name; after a failover, the model that really answered), `/tag_off` removes it. The label is a plain string, so it costs no tokens and no extra model call. It applies to chat, voice, image, PDF and link answers; never in exam mode, never stored in conversation memory. Telegram also gets two buttons in the panel.
 - Telegram (pyTelegramBotAPI) and Bale (hand-written polling client) adapters on one shared, platform-agnostic pipeline.
 - Automatic Groq ⇄ Gemini failover on rate limits, timeouts and empty answers, with a short note appended to the reply.
 - Voice notes (Whisper), image and PDF understanding (Gemini), link summaries and live web context (Tavily, with a Google News RSS fallback).

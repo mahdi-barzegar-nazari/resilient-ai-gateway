@@ -154,8 +154,21 @@ def call_groq(user_text, sys_prompt, model_name, history, is_exam=False, is_long
     return text
 
 
+GEMINI_LABEL = "Gemini"
+
+
+def groq_label(model_name):
+    """Short name of a Groq model for the answer tag: the part after the vendor prefix (``openai/gpt-oss-120b`` -> ``gpt-oss-120b``)."""
+    return str(model_name).rsplit("/", 1)[-1]
+
+
+def _mark(served_by, label):
+    if served_by is not None:
+        served_by.append(label)
+
+
 def process_ai_query(user_text, model_name=None, use_memory=False, history_list=None,
-                     is_exam=False, is_long=False, image=None, use_web=True, task_prompt=None, web_sources=None):
+                     is_exam=False, is_long=False, image=None, use_web=True, task_prompt=None, web_sources=None, served_by=None):
     """Answer a prompt. Returns ``(answer, note)``.
 
     ``note`` is non-empty only when a failover happened (and never in exam mode).
@@ -165,6 +178,8 @@ def process_ai_query(user_text, model_name=None, use_memory=False, history_list=
     - use_web=False: skip automatic web enrichment (used for link-summary prompts). Exam mode, images and PDFs never search.
     - web_sources: an optional list that receives the links of the web results the answer is based on (empty when no search
       was made); the caller decides how to show them.
+    - served_by: an optional list that receives one short label (``Gemini`` or the Groq model name) of the model that wrote the
+      answer, after a failover the model that took over. The label is a fixed string: showing it costs no tokens.
     - task_prompt: extra system instructions of a tool (/debug, /quiz ...).
     - image: image or PDF as ``{"data": bytes, "mime": str}``; always handled by Gemini.
     """
@@ -188,7 +203,9 @@ def process_ai_query(user_text, model_name=None, use_memory=False, history_list=
     if image is not None:
         if not clients.gemini_client:
             return "تحلیل تصویر به GEMINI_API_KEY نیاز دارد.", ""
-        return call_gemini(user_text, sys_prompt, history, is_exam, is_long, image=image), ""
+        text = call_gemini(user_text, sys_prompt, history, is_exam, is_long, image=image)
+        _mark(served_by, GEMINI_LABEL)
+        return text, ""
 
     groq_model = model_name if model_name != config.MODEL_GEMINI else config.MODEL_FAST
     gemini_first = bool(clients.gemini_client) and (model_name == config.MODEL_GEMINI or not clients.groq_client)
@@ -198,7 +215,9 @@ def process_ai_query(user_text, model_name=None, use_memory=False, history_list=
 
     if gemini_first:
         try:
-            return call_gemini(enriched, sys_prompt, history, is_exam, is_long), ""
+            text = call_gemini(enriched, sys_prompt, history, is_exam, is_long)
+            _mark(served_by, GEMINI_LABEL)
+            return text, ""
         except Exception as e1:
             log.warning("[failover] Gemini failed: %s", short_err(e1))
             if not clients.groq_client:
@@ -208,10 +227,13 @@ def process_ai_query(user_text, model_name=None, use_memory=False, history_list=
                 text = call_groq(enriched, sys_prompt, groq_model, history, is_exam, is_long)
             except Exception as e2:
                 raise RuntimeError(f"Gemini ({short_err(e1)}) | Groq ({short_err(e2)})")
+            _mark(served_by, groq_label(groq_model))
             return text, ("" if is_exam else FAILOVER_NOTE_TO_GROQ)
 
     try:
-        return call_groq(enriched, sys_prompt, groq_model, history, is_exam, is_long), ""
+        text = call_groq(enriched, sys_prompt, groq_model, history, is_exam, is_long)
+        _mark(served_by, groq_label(groq_model))
+        return text, ""
     except Exception as e1:
         log.warning("[failover] Groq failed: %s", short_err(e1))
         if not clients.gemini_client:
@@ -221,6 +243,7 @@ def process_ai_query(user_text, model_name=None, use_memory=False, history_list=
             text = call_gemini(enriched, sys_prompt, history, is_exam, is_long)
         except Exception as e2:
             raise RuntimeError(f"Groq ({short_err(e1)}) | Gemini ({short_err(e2)})")
+        _mark(served_by, GEMINI_LABEL)
         return text, ("" if is_exam else FAILOVER_NOTE_TO_GEMINI)
 
 

@@ -10,16 +10,25 @@ from services.web_service import format_sources, prepare_link_prompt
 from utils.security import redact_secrets
 
 
+def _model_tag(session, served_by):
+    """The optional last line naming the model that answered (``/tag_on``). A fixed string, never an extra model call."""
+    if not session.show_model or session.exam_mode or not served_by:
+        return ""
+    return f"\n\n🧠 {served_by[-1]}"
+
+
 def run_chat(session: Session, user_text, image=None, memory_text=None):
     """Produce the reply text for one user turn. Never raises; failures become readable text.
 
     - Links in the message are fetched and summarised (skipped in exam mode and for media input).
     - The router may add live web data to the prompt (never in exam mode, for link summaries, images or PDFs). When it did,
       up to 3 source links are appended under the answer, before the failover note, and never in exam mode.
+    - With ``session.show_model`` on (and exam mode off) the last line names the model that answered; it is never stored in memory.
     - The exchange is stored in memory only when memory is on and exam mode is off. For links and
       media a short note is stored instead of the (large) prompt. The stored answer has no source links.
     """
     sources = []
+    served_by = []
     try:
         use_web = True
         if image is None and not session.exam_mode:
@@ -40,6 +49,7 @@ def run_chat(session: Session, user_text, image=None, memory_text=None):
             image=image,
             use_web=use_web,
             web_sources=sources,
+            served_by=served_by,
         )
     except Exception as e:
         stats.record_error("pipeline", e)
@@ -47,4 +57,4 @@ def run_chat(session: Session, user_text, image=None, memory_text=None):
 
     if session.memory_on and not session.exam_mode:
         session.remember(memory_text or user_text, answer)
-    return answer + ("" if session.exam_mode else format_sources(sources)) + note
+    return answer + ("" if session.exam_mode else format_sources(sources)) + note + _model_tag(session, served_by)

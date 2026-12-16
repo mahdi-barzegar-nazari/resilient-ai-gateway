@@ -379,6 +379,7 @@ failover takes over, and the key pool does not rotate keys on it because every o
 | `/memory_on` `/memory_off` `/clear` | Conversation memory (off by default) |
 | `/exam_on` `/exam_off` | Single-line "answer sheet" output for language tests |
 | `/long_on` `/long_off` | Long, complete output (full code files); each request in this mode costs `LONG_MODE_COST` rate-limit slots |
+| `/tag_on` `/tag_off` | Optional last line naming the model that answered (e.g. `🧠 Gemini`); a fixed string, no extra tokens |
 | `/debug <error or code>` | Root cause → step-by-step fix → corrected code → prevention |
 | `/read <url>` | Cleaned full text of a page (text proxy for blocked sites) |
 | `/wiki <topic>` | Full Wikipedia article text (Persian or English) |

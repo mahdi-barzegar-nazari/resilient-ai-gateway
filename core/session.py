@@ -17,6 +17,7 @@ SETTING_ACTIONS = (
     "memory_on", "memory_off",
     "exam_on", "exam_off",
     "long_on", "long_off",
+    "tag_on", "tag_off",
 )
 
 
@@ -26,6 +27,7 @@ class Session:
     memory_on: bool = False          # privacy-first default: memory is OFF until /memory_on
     exam_mode: bool = False
     long_mode: bool = False
+    show_model: bool = False         # /tag_on: end every chat answer with a fixed line naming the model that wrote it
     history: List[dict] = field(default_factory=list)
     quiz: Optional[dict] = None          # the question currently waiting for an answer
     quiz_stats: Optional[dict] = None    # score, topic, recent questions
@@ -52,6 +54,10 @@ class Session:
             self.long_mode = True
         elif action == "long_off":
             self.long_mode = False
+        elif action == "tag_on":
+            self.show_model = True
+        elif action == "tag_off":
+            self.show_model = False
         else:
             return False
         return True

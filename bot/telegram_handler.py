@@ -102,6 +102,7 @@ def panel_keyboard(session):
     kb.row(btn("💾 حافظه روشن", "memory_on", session.memory_on), btn("💾 حافظه خاموش", "memory_off", not session.memory_on))
     kb.row(btn("🎯 آزمون روشن", "exam_on", session.exam_mode), btn("🎯 آزمون خاموش", "exam_off", not session.exam_mode))
     kb.row(btn("📜 بلند روشن", "long_on", session.long_mode), btn("📜 بلند خاموش", "long_off", not session.long_mode))
+    kb.row(btn("🧠 برچسب مدل روشن", "tag_on", session.show_model), btn("🧠 برچسب مدل خاموش", "tag_off", not session.show_model))
     return kb
 
 
@@ -109,12 +110,14 @@ def welcome_text(session):
     mem_state = "✅ روشن" if session.memory_on else "❌ خاموش"
     exam_state = "🎯 فعال" if session.exam_mode else "⚪️ غیرفعال"
     long_state = "📜 فعال" if session.long_mode else "⚪️ غیرفعال"
+    tag_state = "🧠 روشن" if session.show_model else "⚪️ خاموش"
     return (
         f"سلام! دستیار هوش مصنوعی در تلگرام آماده است.\n\n"
         f"⚙️ <b>موتور فعال:</b> <code>{session.model}</code>\n"
         f"💾 <b>وضعیت حافظه:</b> {mem_state}\n"
         f"🎯 <b>حالت آزمون:</b> {exam_state}\n"
-        f"📜 <b>خروجی بلند:</b> {long_state}\n\n"
+        f"📜 <b>خروجی بلند:</b> {long_state}\n"
+        f"🧠 <b>برچسب مدل:</b> {tag_state}\n\n"
         f"👇 با دکمه‌های زیر می‌توانید بدون تایپ دستور، وضعیت‌ها را تغییر دهید.\n"
         f"🎙️ ویس، 🖼️ عکس و 🔗 لینک هم بفرستید؛ پاسخ یا خلاصه‌ی تحلیلی می‌دهم.\n\n"
         f"<b>دستورات:</b>\n"
@@ -125,6 +128,8 @@ def welcome_text(session):
         f"• /exam_off : غیرفعال‌سازی آزمون زبان\n"
         f"• /long_on : فعال‌سازی خروجی بلند (کدنویسی کامل)\n"
         f"• /long_off : غیرفعال‌سازی خروجی بلند\n"
+        f"• /tag_on : نوشتن نام مدل ته هر پاسخ\n"
+        f"• /tag_off : خاموش کردن برچسب مدل\n"
         f"• /memory_on : روشن کردن حافظه\n"
         f"• /memory_off : خاموش کردن حافظه\n"
         f"• /clear : پاکسازی سابقه مکالمه\n"
