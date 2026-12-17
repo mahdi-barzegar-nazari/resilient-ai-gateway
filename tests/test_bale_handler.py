@@ -6,7 +6,7 @@ from bot import bale_handler as bh
 from bot import messages
 from core.session import PLATFORM_BALE, PLATFORM_TELEGRAM, sessions
 from services import clients, quiz_service
-from services.media_service import PDF_DEFAULT_PROMPT
+from services.media_service import PDF_DEFAULT_PROMPT, UNSUPPORTED_FILE_TEXT
 from tests.helpers import BaseTestCase, FakeResponse
 
 QUIZ_JSON = json.dumps({
@@ -221,9 +221,9 @@ class MediaTests(BaleTestCase):
 
     def test_other_documents_are_refused(self):
         with mock.patch.object(self.app, "download") as download:
-            self.app.handle_message(message(document={"file_id": "D", "file_name": "x.zip", "mime_type": "application/zip"}))
+            self.app.handle_message(message(document={"file_id": "D", "file_name": "x.exe", "mime_type": "application/octet-stream"}))
         download.assert_not_called()
-        self.assertIn("فقط فایل PDF", self.texts()[0])
+        self.assertEqual(self.texts(), [UNSUPPORTED_FILE_TEXT])
 
     def test_oversize_pdf_is_refused_before_and_after_download(self):
         doc = {"file_id": "D", "file_name": "a.pdf", "file_size": config.MAX_PDF_BYTES + 1}

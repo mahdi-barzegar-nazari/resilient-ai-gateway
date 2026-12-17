@@ -7,7 +7,7 @@ from bot import messages
 from bot import telegram_handler as th
 from core.session import PLATFORM_TELEGRAM, sessions
 from services import clients, quiz_service
-from services.media_service import PDF_DEFAULT_PROMPT
+from services.media_service import PDF_DEFAULT_PROMPT, UNSUPPORTED_FILE_TEXT
 from services.tools import TOOLS
 from tests.helpers import BaseTestCase, make_api_error, patch_bot, tg_call, tg_message
 
@@ -358,9 +358,9 @@ class DocumentTests(TelegramTestCase):
 
     def test_other_file_types_are_refused(self):
         with mock.patch.object(self.app, "answer") as answer:
-            self.app.on_document(self.doc_message(name="a.docx", mime="application/msword"))
+            self.app.on_document(self.doc_message(name="a.exe", mime="application/octet-stream"))
         answer.assert_not_called()
-        self.assertEqual(self.replies(), ["📄 فعلاً فقط فایل PDF پشتیبانی می‌شود."])
+        self.assertEqual(self.replies(), [UNSUPPORTED_FILE_TEXT])
 
     def test_oversize_file_is_refused_before_downloading(self):
         with mock.patch.object(self.app, "answer") as answer:

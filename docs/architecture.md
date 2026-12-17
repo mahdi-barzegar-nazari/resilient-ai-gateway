@@ -83,6 +83,8 @@ Routing rules, all in `services/ai_router.py`:
 
 ## Output-token caps
 
+Documents other than PDF (text, code, `.docx`, `.zip`) go through `services/file_service.py`: the file becomes one fenced prompt inside the bot, `run_chat(..., is_file=True)` skips link fetching and web search for it, and every read is capped on the bytes actually read (no disk, no XML parser, no archive inflated past its caps).
+
 A cost guard: no single request may generate an unbounded answer. Groq has capped its answer per mode for a long time (`call_groq`: 300 tokens in exam mode, 800 or 1500 normally depending on the model, `LONG_MODE_MAX_TOKENS` in long mode). Every Gemini call now has a cap too, chosen by `gemini_max_tokens(is_exam, is_long, media)` and sent as `max_output_tokens`:
 
 | Setting | Default | Used for |

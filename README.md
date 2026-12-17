@@ -50,7 +50,7 @@ The codebase is layered (`bot → core → services → utils`), every behaviour
   `ADMIN_BALE_IDS` (off while both are empty): live counters, API-key status with a one-request-per-key test, top users,
   runtime switches for the search planner and the rate limit, temporary bans and a redacted error log. It changes things
   in memory only and never shows a key, a token or a message text. See [Admin panel](#admin-panel).
-- **Multimodal input.** Voice notes (Whisper), images and PDFs (Gemini), links (Tavily Extract).
+- **Multimodal input.** Voice notes (Whisper), images and PDFs (Gemini), links (Tavily Extract), and text, code, `.docx` and `.zip` documents (read inside the bot, so Groq can answer them too).
 - **Smart web search.** A tiny planner call (fast Groq model, Gemini as backup) decides whether a message needs fresh
   web data and writes the search query from the last few messages, so a follow-up like "and the euro?" works. It serves
   every engine, identical queries are cached for 10 minutes, and an answer that used the web ends with up to three
@@ -68,6 +68,7 @@ The codebase is layered (`bot → core → services → utils`), every behaviour
 | Voice → text → answer | ✅ | ✅ | Whisper via Groq |
 | Image understanding | ✅ | ✅ | Gemini |
 | PDF reading, summaries, exercise solving | ✅ | ✅ | Gemini (native `application/pdf`) |
+| Text, code, `.docx`, `.zip` documents | ✅ | ✅ | Any provider (text is extracted in the bot; limits in `config.py`) |
 | Link summarisation (send a URL) | ✅ | ✅ | Tavily Extract + LLM |
 | Live web context for fresh questions, with source links | ✅ | ✅ | Search planner (fast Groq model) → Tavily Search → Google News RSS fallback |
 | `/read` (page text proxy), `/wiki`, `/arxiv`, `/arxiv_full` | ✅ | ✅ | Tavily · MediaWiki API · ArXiv API |
@@ -115,6 +116,7 @@ Each provider also accepts several keys (`GROQ_API_KEYS`, `GEMINI_API_KEYS`, `TA
 | `RATE_LIMIT_MAX` `RATE_LIMIT_WINDOW_SECONDS` | optional | Per-user rate limit: AI-consuming requests allowed per window, counted separately for each platform (defaults: 20 per 60 s). `RATE_LIMIT_MAX=0` turns it off. |
 | `LONG_MODE_COST` | optional | Slots of the rate-limit window that one request made in long mode uses instead of one (default 3, at least 1, never more than `RATE_LIMIT_MAX`, so long mode always stays possible). `1` = no weighting. Exam mode and every command still cost one slot. Also changeable at runtime with `/admin long`. |
 | `RATE_LIMIT_EXEMPT_TELEGRAM_IDS` `RATE_LIMIT_EXEMPT_BALE_IDS` | optional | Comma-separated numeric ids that skip the rate limiter and nothing else: the allow-list and the ban list still apply, their usage is still counted for the admin panel, and the output caps still apply. Ids in `ADMIN_TELEGRAM_IDS` / `ADMIN_BALE_IDS` are always exempt as well. |
+| `MAX_FILE_BYTES` `FILE_TEXT_MAX_CHARS` `ZIP_MAX_MEMBERS` `ZIP_MAX_MEMBER_BYTES` `ZIP_MAX_TOTAL_BYTES` | optional | Limits for text, code, `.docx` and `.zip` documents: download size (default 5 MB), characters handed to the model (20000), and for zips the number of files looked at (40), the uncompressed size of one member (1 MB) and of all members together (5 MB). |
 | `LONG_MODE_MAX_TOKENS` | optional | Groq output cap in long mode (default 4096, at least 256). Also changeable at runtime with `/admin long`. |
 | `GEMINI_EXAM_MAX_TOKENS` `GEMINI_NORMAL_MAX_TOKENS` `GEMINI_LONG_MAX_TOKENS` `GEMINI_MEDIA_MAX_TOKENS` | optional | Gemini output caps for exam, normal and long mode and for images and PDFs (defaults 4096, 8192, 16384 and 12288; at least 256 each; a media call uses the larger of its mode's cap and the media cap). Gemini counts its thinking tokens against the cap, so keep them generous. |
 | `MODEL_FAST` `MODEL_SMART` `MODEL_GEMINI` `MODEL_WHISPER` | optional | Override the default model names |

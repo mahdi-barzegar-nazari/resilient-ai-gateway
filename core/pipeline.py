@@ -17,12 +17,14 @@ def _model_tag(session, served_by):
     return f"\n\n🧠 {served_by[-1]}"
 
 
-def run_chat(session: Session, user_text, image=None, memory_text=None):
+def run_chat(session: Session, user_text, image=None, memory_text=None, is_file=False):
     """Produce the reply text for one user turn. Never raises; failures become readable text.
 
     - Links in the message are fetched and summarised (skipped in exam mode and for media input).
     - The router may add live web data to the prompt (never in exam mode, for link summaries, images or PDFs). When it did,
       up to 3 source links are appended under the answer, before the failover note, and never in exam mode.
+    - ``is_file=True`` (a text/docx/zip document turned into a prompt): links inside it are not fetched and no web search is
+      made; the file is data, not a request to browse.
     - With ``session.show_model`` on (and exam mode off) the last line names the model that answered; it is never stored in memory.
     - The exchange is stored in memory only when memory is on and exam mode is off. For links and
       media a short note is stored instead of the (large) prompt. The stored answer has no source links.
@@ -30,8 +32,8 @@ def run_chat(session: Session, user_text, image=None, memory_text=None):
     sources = []
     served_by = []
     try:
-        use_web = True
-        if image is None and not session.exam_mode:
+        use_web = not is_file
+        if image is None and not is_file and not session.exam_mode:
             link_prompt, link_memory, link_error = prepare_link_prompt(user_text)
             if link_error:
                 return link_error

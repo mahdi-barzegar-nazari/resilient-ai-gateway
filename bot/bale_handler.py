@@ -15,12 +15,12 @@ from core import admin, bans, stats
 from core.pipeline import run_chat
 from core.ratelimit import check_rate_limit, is_long_request, is_metered_tool
 from core.session import PLATFORM_BALE, sessions
-from services import clients, quiz_service
+from services import clients, file_service, quiz_service
 from services.audio_service import audio_filename, transcribe_audio
 from services.media_service import (
-    IMAGE_NEEDS_GEMINI_TEXT, PDF_NEEDS_GEMINI_TEXT, PDF_ONLY_TEXT,
+    IMAGE_NEEDS_GEMINI_TEXT, PDF_NEEDS_GEMINI_TEXT, UNSUPPORTED_FILE_TEXT,
     build_image_prompt, build_pdf_prompt, image_input, image_memory_text,
-    is_pdf_document, pdf_input, pdf_memory_text, pdf_too_big_text,
+    pdf_input, pdf_memory_text, pdf_too_big_text,
 )
 from services.tools import TOOLS, run_tool, split_command
 from utils.formatters import split_message
@@ -76,7 +76,8 @@ def welcome_text(session):
         f"• /arxiv عبارت یا شناسه : جستجوی مقاله و چکیده\n"
         f"• /arxiv_full شناسه : خلاصه‌ی فارسی کل مقاله\n"
         f"• /quiz : آزمون چهارگزینه‌ای (پایان: /quiz_stop)\n"
-        f"• 📄 فایل PDF بفرستید تا خوانده و تحلیل شود"
+        f"• 📄 فایل PDF بفرستید تا خوانده و تحلیل شود\n"
+        f"• 📎 فایل متنی/کد (txt، md، csv، json، py، ...)، docx یا zip هم خوانده می‌شود"
     )
 
 
@@ -131,9 +132,10 @@ class BaleApp:
             self.send(chat_id, messages.rate_limited_text(decision.retry_after))
         return decision.allowed
 
-    def answer(self, chat_id, user_text, image=None, memory_text=None):
-        """Shared reply path for text, transcribed voice, images and PDFs."""
-        reply = run_chat(self._session(chat_id), user_text, image=image, memory_text=memory_text)
+    def answer(self, chat_id, user_text, image=None, memory_text=None, is_file=False):
+        """Shared reply path for text, transcribed voice, images, PDFs and other documents."""
+        extra = {"is_file": True} if is_file else {}
+        reply = run_chat(self._session(chat_id), user_text, image=image, memory_text=memory_text, **extra)
         self.send(chat_id, reply)
 
     # ------------------------------------------------------------ media handlers
@@ -174,30 +176,48 @@ class BaleApp:
         )
 
     def handle_document(self, chat_id, doc, caption):
-        if not is_pdf_document(doc.get("file_name"), doc.get("mime_type")):
-            self.send(chat_id, PDF_ONLY_TEXT)
+        file_name = doc.get("file_name")
+        kind = file_service.classify(file_name, doc.get("mime_type"))
+        if kind is None:
+            self.send(chat_id, UNSUPPORTED_FILE_TEXT)
             return
-        if not clients.gemini_client:
+        is_pdf = kind == file_service.KIND_PDF
+        if is_pdf and not clients.gemini_client:
             self.send(chat_id, PDF_NEEDS_GEMINI_TEXT)
             return
-        if (doc.get("file_size") or 0) > config.MAX_PDF_BYTES:
-            self.send(chat_id, pdf_too_big_text())
+        limit = config.MAX_PDF_BYTES if is_pdf else config.MAX_FILE_BYTES
+        too_big = pdf_too_big_text() if is_pdf else file_service.too_big_text()
+        if (doc.get("file_size") or 0) > limit:
+            self.send(chat_id, too_big)
             return
         try:
-            pdf_bytes, _ = self.download(doc["file_id"])
+            data, _ = self.download(doc["file_id"])
         except Exception as e:
             self.send(chat_id, f"خطا در دریافت فایل: {redact_secrets(e)}")
             return
-        if len(pdf_bytes) > config.MAX_PDF_BYTES:
-            self.send(chat_id, pdf_too_big_text())
+        if len(data) > limit:
+            self.send(chat_id, too_big)
             return
 
         is_exam = self._session(chat_id).exam_mode
+        if is_pdf:
+            self.answer(
+                chat_id,
+                build_pdf_prompt(caption, is_exam),
+                image=pdf_input(data),
+                memory_text=pdf_memory_text(file_name, caption)
+            )
+            return
+        try:
+            content = file_service.extract_text(kind, data)
+        except file_service.FileError as e:
+            self.send(chat_id, str(e))
+            return
         self.answer(
             chat_id,
-            build_pdf_prompt(caption, is_exam),
-            image=pdf_input(pdf_bytes),
-            memory_text=pdf_memory_text(doc.get("file_name"), caption)
+            file_service.build_file_prompt(file_name, content, caption, is_exam),
+            memory_text=file_service.file_memory_text(file_name, caption),
+            is_file=True,
         )
 
     # ------------------------------------------------------------ student tools

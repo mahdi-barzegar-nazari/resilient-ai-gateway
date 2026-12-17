@@ -49,7 +49,9 @@ PDF_DEFAULT_PROMPT = (
 )
 PDF_EXAM_DEFAULT_PROMPT = "سؤال‌های داخل فایل را بخوان و طبق پروتکل آزمون پاسخ بده."
 PDF_EXAM_EXTRA = "اگر چند سؤال در فایل هست، برای هر سؤال یک سطر جدا با قالب RESULT بنویس (به ترتیب شماره سؤال)."
-PDF_ONLY_TEXT = "📄 فعلاً فقط فایل PDF پشتیبانی می‌شود."
+UNSUPPORTED_FILE_TEXT = (
+    "📄 این نوع فایل پشتیبانی نمی‌شود. فرمت‌های قابل خواندن: PDF، متن و کد (txt، md، csv، json، py، js و ...)، docx و zip."
+)
 PDF_NEEDS_GEMINI_TEXT = "خواندن PDF به GEMINI_API_KEY نیاز دارد."
 IMAGE_NEEDS_GEMINI_TEXT = "تحلیل تصویر به GEMINI_API_KEY نیاز دارد."
 
