@@ -111,6 +111,7 @@ LINK_MAX_EXTRA_TEXT = 600    # longer accompanying text => the message is pasted
 # Student tools
 MAX_PDF_BYTES = 15 * 1024 * 1024  # inline upload to Gemini; base64 adds ~33% on top of this
 READ_MAX_CHARS = 12000            # /read output cap
+TRANSLATE_MAX_CHARS = _env_number("TRANSLATE_MAX_CHARS", 8000, int, 100)  # longest text /tr accepts
 # Documents other than PDF (text, code, .docx, .zip): see services/file_service.py. Each can be overridden through an
 # environment variable of the same name.
 MAX_FILE_BYTES = _env_number("MAX_FILE_BYTES", 5 * 1024 * 1024, int, 1024)          # download cap of one such file

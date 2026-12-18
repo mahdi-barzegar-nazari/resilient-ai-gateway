@@ -71,6 +71,7 @@ def welcome_text(session):
         f"• /id : نمایش شناسه‌ی عددی شما (برای فهرست دسترسی)\n\n"
         f"ابزارهای دانشجویی:\n"
         f"• /debug متن خطا : ریشه‌یابی باگ و کد اصلاح‌شده\n"
+        f"• /tr متن : ترجمه (/tr de متن برای زبان دلخواه)\n"
         f"• /read لینک : متن کامل صفحه‌ی وب\n"
         f"• /wiki موضوع : متن مقاله‌ی ویکی‌پدیا\n"
         f"• /arxiv عبارت یا شناسه : جستجوی مقاله و چکیده\n"
@@ -222,7 +223,7 @@ class BaleApp:
 
     # ------------------------------------------------------------ student tools
     def handle_tools(self, chat_id, user_text, user_id=None):
-        """/debug /read /wiki /arxiv /arxiv_full /quiz /quiz_stop and typed quiz answers (A-D).
+        """/debug /tr /read /wiki /arxiv /arxiv_full /quiz /quiz_stop and typed quiz answers (A-D).
 
         Returns True when the message was handled (a reply was sent, or the rate limit dropped it).
         ``user_id`` is the sender, used for the rate limit; it defaults to the chat, like in ``handle_message``.

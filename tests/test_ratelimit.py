@@ -420,7 +420,7 @@ class ConcurrencyTests(LimiterTestCase):
 
 class ToolMeteringTests(unittest.TestCase):
     def test_tools_that_call_a_provider_are_counted(self):
-        for cmd in ("debug", "read", "arxiv_full"):
+        for cmd in ("debug", "tr", "read", "arxiv_full"):
             with self.subTest(cmd=cmd):
                 self.assertTrue(is_metered_tool(cmd))
 

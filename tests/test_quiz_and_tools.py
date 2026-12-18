@@ -171,7 +171,7 @@ class ToolsTests(unittest.TestCase):
             self.assertEqual(tools.run_tool("wiki", "x", "m"), "خطا: ValueError: boom")
 
     def test_registry_contents(self):
-        self.assertEqual(set(tools.TOOLS), {"debug", "read", "wiki", "arxiv", "arxiv_full"})
+        self.assertEqual(set(tools.TOOLS), {"debug", "tr", "read", "wiki", "arxiv", "arxiv_full"})
 
 
 if __name__ == "__main__":
