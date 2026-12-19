@@ -57,6 +57,7 @@ def run_chat(session: Session, user_text, image=None, memory_text=None, is_file=
         stats.record_error("pipeline", e)
         return f"خطا در پردازش: {redact_secrets(e)}"
 
+    session.last_answer = answer
     if session.memory_on and not session.exam_mode:
         session.remember(memory_text or user_text, answer)
     return answer + ("" if session.exam_mode else format_sources(sources)) + note + _model_tag(session, served_by)

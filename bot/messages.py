@@ -34,6 +34,7 @@ TG_HELP_TEXT = """
 <b>ابزارهای دانشجویی:</b>
 • <code>/debug متن خطا</code> : ریشه‌ی باگ، کد اصلاح‌شده و روش پیشگیری
 • <code>/tr متن</code> : ترجمه (فارسی ⇄ انگلیسی خودکار؛ <code>/tr de متن</code> برای زبان دلخواه)
+• <code>/say متن</code> : خواندن متن با صدا (فقط <code>/say</code> بعد از یک پاسخ، همان پاسخ را می‌خواند)
 • <code>/read لینک</code> : متن کامل صفحه‌ی وب (پروکسی متن)
 • <code>/wiki موضوع</code> : متن مقاله‌ی ویکی‌پدیا (فارسی یا انگلیسی)
 • <code>/arxiv عبارت یا شناسه</code> : جستجوی مقاله و چکیده‌ی آن
@@ -109,3 +110,6 @@ def voice_too_long_text(max_seconds):
 def rate_limited_text(seconds):
     """Notice for a user over the rate limit; ``seconds`` is how long to wait."""
     return f"⏳ فعلاً درخواست‌هایتان به سقف مجاز رسیده؛ لطفاً {seconds} ثانیه دیگر دوباره امتحان کنید."
+
+SAY_USAGE = "بعد از /say متن را بنویسید، یا بعد از یک پاسخ فقط /say بفرستید تا همان پاسخ خوانده شود."
+SAY_TRUNCATED = "ℹ️ متن بلند بود؛ فقط ابتدای آن خوانده شد."

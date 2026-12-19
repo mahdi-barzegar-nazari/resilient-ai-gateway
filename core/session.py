@@ -27,6 +27,7 @@ class Session:
     memory_on: bool = False          # privacy-first default: memory is OFF until /memory_on
     exam_mode: bool = False
     long_mode: bool = False
+    last_answer: str = ""            # the last chat answer (text only), read aloud by a bare /say; never stored with the memory
     show_model: bool = False         # /tag_on: end every chat answer with a fixed line naming the model that wrote it
     history: List[dict] = field(default_factory=list)
     quiz: Optional[dict] = None          # the question currently waiting for an answer
@@ -71,6 +72,7 @@ class Session:
 
     def clear_history(self):
         self.history = []
+        self.last_answer = ""
 
 
 class SessionStore:

@@ -87,7 +87,7 @@ class Recorder:
 
 TELEGRAM_BOT_METHODS = (
     "reply_to", "send_message", "send_chat_action", "answer_callback_query",
-    "edit_message_text", "edit_message_reply_markup", "get_file", "download_file",
+    "edit_message_text", "edit_message_reply_markup", "get_file", "download_file", "send_voice", "send_document",
 )
 
 

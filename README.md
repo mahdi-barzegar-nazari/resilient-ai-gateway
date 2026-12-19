@@ -118,6 +118,7 @@ Each provider also accepts several keys (`GROQ_API_KEYS`, `GEMINI_API_KEYS`, `TA
 | `RATE_LIMIT_EXEMPT_TELEGRAM_IDS` `RATE_LIMIT_EXEMPT_BALE_IDS` | optional | Comma-separated numeric ids that skip the rate limiter and nothing else: the allow-list and the ban list still apply, their usage is still counted for the admin panel, and the output caps still apply. Ids in `ADMIN_TELEGRAM_IDS` / `ADMIN_BALE_IDS` are always exempt as well. |
 | `MAX_FILE_BYTES` `FILE_TEXT_MAX_CHARS` `ZIP_MAX_MEMBERS` `ZIP_MAX_MEMBER_BYTES` `ZIP_MAX_TOTAL_BYTES` | optional | Limits for text, code, `.docx` and `.zip` documents: download size (default 5 MB), characters handed to the model (20000), and for zips the number of files looked at (40), the uncompressed size of one member (1 MB) and of all members together (5 MB). |
 | `TRANSLATE_MAX_CHARS` | optional | Longest text `/tr` accepts (default 8000). |
+| `MODEL_TTS` `TTS_VOICE` `TTS_MAX_CHARS` `TTS_TIMEOUT_MS` | optional | `/say` text to speech: Gemini TTS model (default `gemini-3.8-flash-tts`), voice name (`Kore`), longest text read aloud (1500 characters, the rest is cut at a sentence end) and the request timeout (90000 ms). Needs a Gemini key. |
 | `LONG_MODE_MAX_TOKENS` | optional | Groq output cap in long mode (default 4096, at least 256). Also changeable at runtime with `/admin long`. |
 | `GEMINI_EXAM_MAX_TOKENS` `GEMINI_NORMAL_MAX_TOKENS` `GEMINI_LONG_MAX_TOKENS` `GEMINI_MEDIA_MAX_TOKENS` | optional | Gemini output caps for exam, normal and long mode and for images and PDFs (defaults 4096, 8192, 16384 and 12288; at least 256 each; a media call uses the larger of its mode's cap and the media cap). Gemini counts its thinking tokens against the cap, so keep them generous. |
 | `MODEL_FAST` `MODEL_SMART` `MODEL_GEMINI` `MODEL_WHISPER` | optional | Override the default model names |
@@ -385,6 +386,7 @@ failover takes over, and the key pool does not rotate keys on it because every o
 | `/tag_on` `/tag_off` | Optional last line naming the model that answered (e.g. `🧠 Gemini`); a fixed string, no extra tokens |
 | `/debug <error or code>` | Root cause → step-by-step fix → corrected code → prevention |
 | `/tr [language] <text>` | Translation only, no commentary. Without a language: Arabic-script text → English, anything else → Persian. `/tr de <text>` picks the target (en, fa, ar, tr, az, de, fr, es, it, pt, ru, uk, pl, nl, zh, ja, ko, hi, ur; English or Persian names work too). Max `TRANSLATE_MAX_CHARS` (8000) characters |
+| `/say [text]` | Reads the text aloud as a voice message (a bare `/say` reads the last answer). Code, links and emoji are skipped; at most `TTS_MAX_CHARS` (1500) characters. Needs a Gemini key; sent as an OGG/Opus voice message when ffmpeg is available, else as a WAV file |
 | `/read <url>` | Cleaned full text of a page (text proxy for blocked sites) |
 | `/wiki <topic>` | Full Wikipedia article text (Persian or English) |
 | `/arxiv <query or id>` | Search papers, or show an abstract |

@@ -12,10 +12,11 @@ import requests
 import config
 from bot import messages
 from core import admin, bans, stats
+from core.errors import ToolError
 from core.pipeline import run_chat
 from core.ratelimit import check_rate_limit, is_long_request, is_metered_tool
 from core.session import PLATFORM_BALE, sessions
-from services import clients, file_service, quiz_service
+from services import clients, file_service, quiz_service, tts_service
 from services.audio_service import audio_filename, transcribe_audio
 from services.media_service import (
     IMAGE_NEEDS_GEMINI_TEXT, PDF_NEEDS_GEMINI_TEXT, UNSUPPORTED_FILE_TEXT,
@@ -72,6 +73,7 @@ def welcome_text(session):
         f"ابزارهای دانشجویی:\n"
         f"• /debug متن خطا : ریشه‌یابی باگ و کد اصلاح‌شده\n"
         f"• /tr متن : ترجمه (/tr de متن برای زبان دلخواه)\n"
+        f"• /say متن : خواندن متن با صدا (فقط /say = خواندن آخرین پاسخ)\n"
         f"• /read لینک : متن کامل صفحه‌ی وب\n"
         f"• /wiki موضوع : متن مقاله‌ی ویکی‌پدیا\n"
         f"• /arxiv عبارت یا شناسه : جستجوی مقاله و چکیده\n"
@@ -102,6 +104,21 @@ class BaleApp:
                 stats.record_error("bale-send", e)
             if index < len(chunks) - 1:
                 time.sleep(0.4)
+
+    def send_voice(self, chat_id, voice):
+        """Upload the audio (``sendVoice`` for OGG/Opus, else ``sendDocument``). Returns True when Bale accepted it."""
+        method, field = ("sendVoice", "voice") if voice.kind == "voice" else ("sendDocument", "document")
+        try:
+            resp = requests.post(
+                f"{self.base_url}/{method}", data={"chat_id": chat_id},
+                files={field: (voice.filename, voice.data, voice.mime)}, timeout=60,
+            )
+            resp.raise_for_status()
+            return True
+        except Exception as e:
+            log.error("Bale voice send error: %s", short_err(e))
+            stats.record_error("bale-voice", e)
+            return False
 
     def download(self, file_id):
         """Download a file (getFile, then the file/bot URL). Returns ``(bytes, file_path)``."""
@@ -223,7 +240,7 @@ class BaleApp:
 
     # ------------------------------------------------------------ student tools
     def handle_tools(self, chat_id, user_text, user_id=None):
-        """/debug /tr /read /wiki /arxiv /arxiv_full /quiz /quiz_stop and typed quiz answers (A-D).
+        """/debug /tr /say /read /wiki /arxiv /arxiv_full /quiz /quiz_stop and typed quiz answers (A-D).
 
         Returns True when the message was handled (a reply was sent, or the rate limit dropped it).
         ``user_id`` is the sender, used for the rate limit; it defaults to the chat, like in ``handle_message``.
@@ -248,6 +265,27 @@ class BaleApp:
             if is_metered_tool(cmd) and not self._within_limit(chat_id, user_id):
                 return True
             self.send(chat_id, run_tool(cmd, arg, session.model))
+            return True
+        if cmd == "say":
+            text = arg or session.last_answer
+            if not text.strip():
+                self.send(chat_id, messages.SAY_USAGE)
+                return True
+            if not self._within_limit(chat_id, user_id):
+                return True
+            try:
+                voice = tts_service.make_voice(text)
+            except ToolError as e:
+                self.send(chat_id, str(e))
+                return True
+            except Exception as e:
+                stats.record_error("tts", e)
+                self.send(chat_id, f"خطا: {redact_secrets(e)}")
+                return True
+            if not self.send_voice(chat_id, voice):
+                self.send(chat_id, "ارسال صدا ناموفق بود.")
+            elif voice.truncated:
+                self.send(chat_id, messages.SAY_TRUNCATED)
             return True
         if cmd == "quiz":
             if not self._within_limit(chat_id, user_id):

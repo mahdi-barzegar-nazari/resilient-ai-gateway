@@ -5,6 +5,7 @@ Responsibilities: receive updates, enforce the allow-list, download media, rende
 """
 import functools
 import html
+import io
 import logging
 import time
 
@@ -15,10 +16,11 @@ from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 import config
 from bot import messages
 from core import admin, bans, stats
+from core.errors import ToolError
 from core.pipeline import run_chat
 from core.ratelimit import check_rate_limit, is_long_request, is_metered_tool
 from core.session import PLATFORM_TELEGRAM, SETTING_ACTIONS, sessions
-from services import clients, file_service, quiz_service
+from services import clients, file_service, quiz_service, tts_service
 from services.ai_router import quick_web_answer
 from services.audio_service import audio_filename, transcribe_audio
 from services.media_service import (
@@ -138,6 +140,7 @@ def welcome_text(session):
         f"<b>ابزارهای دانشجویی:</b>\n"
         f"• /debug متن خطا : ریشه‌یابی باگ و کد اصلاح‌شده\n"
         f"• /tr متن : ترجمه (/tr de متن برای زبان دلخواه)\n"
+        f"• /say متن : خواندن متن با صدا (فقط /say = خواندن آخرین پاسخ)\n"
         f"• /read لینک : متن کامل صفحه‌ی وب\n"
         f"• /wiki موضوع : متن مقاله‌ی ویکی‌پدیا\n"
         f"• /arxiv عبارت یا شناسه : جستجوی مقاله و چکیده\n"
@@ -171,6 +174,7 @@ class TelegramApp:
         b.message_handler(commands=['testweb'])(self.on_testweb)
         b.message_handler(commands=['web', 'search'])(self.on_web)
         b.message_handler(commands=list(TOOLS))(self.on_tool)
+        b.message_handler(commands=['say'])(self.on_say)
         b.message_handler(commands=['quiz'])(self.on_quiz)
         b.message_handler(commands=['quiz_stop'])(self.on_quiz_stop)
         b.callback_query_handler(func=lambda call: bool(call.data) and call.data.startswith("quiz:"))(self.on_quiz_callback)
@@ -344,6 +348,51 @@ class TelegramApp:
         chat_id = message.chat.id
         self.bot.send_chat_action(chat_id, 'typing')
         self.reply(message, run_tool(cmd, arg, self._session(chat_id).model), escape=True)
+
+    @_authorized
+    def on_say(self, message):
+        """/say text (or the last answer when bare): speak it as a voice message (OGG/Opus), or a WAV file without ffmpeg."""
+        _, arg = split_command(message.text)
+        chat_id = message.chat.id
+        text = arg or self._session(chat_id).last_answer
+        if not text.strip():
+            self.reply(message, messages.SAY_USAGE, escape=True)
+            return
+        if not self._within_limit(message.from_user.id, message):
+            return
+        self.bot.send_chat_action(chat_id, 'record_voice')
+        try:
+            voice = tts_service.make_voice(text)
+        except ToolError as e:
+            self.reply(message, str(e), escape=True)
+            return
+        except Exception as e:
+            stats.record_error("tts", e)
+            self.reply(message, f"خطا: {redact_secrets(e)}", escape=True)
+            return
+        try:
+            self._send_voice(chat_id, voice, message.message_id)
+        except Exception as e:
+            log.error("Telegram voice send error: %s", short_err(e))
+            stats.record_error("tg-voice", e)
+            self.reply(message, "ارسال صدا ناموفق بود.", escape=True)
+            return
+        if voice.truncated:
+            self.reply(message, messages.SAY_TRUNCATED, escape=True)
+
+    def _send_voice(self, chat_id, voice, reply_to_id=None):
+        """Voice messages go out as ``sendVoice``; when Telegram refuses the format the file is sent as a document."""
+        def fresh():
+            f = io.BytesIO(voice.data)
+            f.name = voice.filename
+            return f
+        if voice.kind == "voice":
+            try:
+                self.bot.send_voice(chat_id, fresh(), reply_to_message_id=reply_to_id)
+                return
+            except ApiTelegramException as e:
+                log.warning("sendVoice refused, sending a document: %s", short_err(e))
+        self.bot.send_document(chat_id, fresh(), reply_to_message_id=reply_to_id)
 
     def _send_quiz(self, message, topic_arg=""):
         chat_id = message.chat.id

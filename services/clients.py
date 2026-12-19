@@ -80,6 +80,36 @@ def build_gemini_client(keys, timeout_ms, pool=None, make=_make_gemini):
     return SimpleNamespace(models=SimpleNamespace(generate_content=generate))
 
 
+def _gemini_audio_bytes(resp):
+    """The audio ``(bytes, mime)`` of a Gemini TTS response, or ``None``."""
+    try:
+        for part in resp.candidates[0].content.parts:
+            inline = getattr(part, "inline_data", None)
+            if inline is not None and getattr(inline, "data", None):
+                return inline.data, (getattr(inline, "mime_type", None) or "")
+    except (AttributeError, IndexError, TypeError):
+        pass
+    return None
+
+
+def _empty_gemini_audio(resp):
+    return None if _gemini_audio_bytes(resp) else EMPTY_ANSWER
+
+
+def build_gemini_audio(keys, timeout_ms, pool=None, make=_make_gemini):
+    """``f(**kwargs)`` for ``models.generate_content`` calls whose answer is audio, with the same key rotation as text.
+
+    The text facade cannot be used for speech: a response without text counts as an empty answer there and every key would
+    be tried in vain. Here an answer counts as empty only when it carries no audio.
+    """
+    if len(keys) == 1:
+        client = make(keys[0], timeout_ms)
+        return lambda **kwargs: client.models.generate_content(**kwargs)
+    pool = pool or KeyPool("gemini", lambda: keys)
+    by_key = {key: make(key, timeout_ms) for key in keys}
+    return _rotating(pool, by_key, lambda c, *a, **kw: c.models.generate_content(*a, **kw), _empty_gemini_audio)
+
+
 _groq_keys = config.api_keys("groq")
 _gemini_keys = config.api_keys("gemini")
 
@@ -96,3 +126,4 @@ gemini_client = build_gemini_client(_gemini_keys, 60000, gemini_pool) if _gemini
 
 # Large PDFs can take well over 60 s to process, so they get a dedicated long-timeout client.
 gemini_pdf_client = build_gemini_client(_gemini_keys, 180000, gemini_pool) if _gemini_keys else None
+gemini_audio = build_gemini_audio(_gemini_keys, config.TTS_TIMEOUT_MS, gemini_pool) if _gemini_keys else None  # /say

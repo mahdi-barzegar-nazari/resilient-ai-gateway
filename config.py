@@ -90,6 +90,8 @@ MODEL_FAST = os.environ.get("MODEL_FAST", "qwen/qwen3.8-27b")
 MODEL_SMART = os.environ.get("MODEL_SMART", "openai/gpt-oss-120b")
 MODEL_GEMINI = os.environ.get("MODEL_GEMINI", "gemini-3.5-flash-lite")
 MODEL_WHISPER = os.environ.get("MODEL_WHISPER", "whisper-large-v3-turbo")
+MODEL_TTS = os.environ.get("MODEL_TTS", "gemini-3.8-flash-tts")            # /say: Gemini text-to-speech model
+TTS_VOICE = os.environ.get("TTS_VOICE", "Kore").strip() or "Kore"        # prebuilt Gemini voice name
 
 # Voice language hint. Default Persian; set WHISPER_LANGUAGE to an empty string for auto-detect.
 WHISPER_LANGUAGE = os.environ.get("WHISPER_LANGUAGE", "fa").strip() or None
@@ -112,6 +114,8 @@ LINK_MAX_EXTRA_TEXT = 600    # longer accompanying text => the message is pasted
 MAX_PDF_BYTES = 15 * 1024 * 1024  # inline upload to Gemini; base64 adds ~33% on top of this
 READ_MAX_CHARS = 12000            # /read output cap
 TRANSLATE_MAX_CHARS = _env_number("TRANSLATE_MAX_CHARS", 8000, int, 100)  # longest text /tr accepts
+TTS_MAX_CHARS = _env_number("TTS_MAX_CHARS", 1500, int, 50)                # /say reads at most this many characters
+TTS_TIMEOUT_MS = _env_number("TTS_TIMEOUT_MS", 90000, int, 5000)          # one text-to-speech request
 # Documents other than PDF (text, code, .docx, .zip): see services/file_service.py. Each can be overridden through an
 # environment variable of the same name.
 MAX_FILE_BYTES = _env_number("MAX_FILE_BYTES", 5 * 1024 * 1024, int, 1024)          # download cap of one such file

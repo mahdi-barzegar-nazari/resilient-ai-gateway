@@ -128,6 +128,8 @@ def install_telebot_stub():
         edit_message_reply_markup = _no_network("edit_message_reply_markup")
         get_file = _no_network("get_file")
         download_file = _no_network("download_file")
+        send_voice = _no_network("send_voice")
+        send_document = _no_network("send_document")
         infinity_polling = _no_network("infinity_polling")
 
     apihelper = pytypes.ModuleType("telebot.apihelper")
