@@ -83,7 +83,7 @@ Routing rules, all in `services/ai_router.py`:
 
 ## Output-token caps
 
-`/say` is not a `TOOLS` entry because its answer is a file, not text: both adapters call `services/tts_service.py` (`make_voice`: clean and cut the text, Gemini TTS through the audio-aware `clients.gemini_audio`, then OGG/Opus via ffmpeg when one can be found, else the WAV) and upload the result themselves (`sendVoice`, falling back to `sendDocument`). A bare `/say` reads `Session.last_answer`, which `run_chat` sets after every answer.
+`/say` is not a `TOOLS` entry because its answer is a file, not text: both adapters call `services/tts_service.py` (`make_voice`: clean and cut the text, Gemini TTS through the audio-aware `clients.gemini_audio`, then OGG/Opus via ffmpeg when one can be found, else the WAV) and upload the result themselves (`sendVoice`, falling back to `sendDocument`). `/voice_on` (`Session.voice_replies`) makes both adapters call `tts_service.reply_voice(session, reply)` after the text answer is sent; it never raises. A bare `/say` reads `Session.last_answer`, which `run_chat` sets after every answer.
 
 Documents other than PDF (text, code, `.docx`, `.zip`) go through `services/file_service.py`: the file becomes one fenced prompt inside the bot, `run_chat(..., is_file=True)` skips link fetching and web search for it, and every read is capped on the bytes actually read (no disk, no XML parser, no archive inflated past its caps).
 

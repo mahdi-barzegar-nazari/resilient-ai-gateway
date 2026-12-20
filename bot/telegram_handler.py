@@ -105,6 +105,7 @@ def panel_keyboard(session):
     kb.row(btn("🎯 آزمون روشن", "exam_on", session.exam_mode), btn("🎯 آزمون خاموش", "exam_off", not session.exam_mode))
     kb.row(btn("📜 بلند روشن", "long_on", session.long_mode), btn("📜 بلند خاموش", "long_off", not session.long_mode))
     kb.row(btn("🧠 برچسب مدل روشن", "tag_on", session.show_model), btn("🧠 برچسب مدل خاموش", "tag_off", not session.show_model))
+    kb.row(btn("🔊 پاسخ صوتی روشن", "voice_on", session.voice_replies), btn("🔊 پاسخ صوتی خاموش", "voice_off", not session.voice_replies))
     return kb
 
 
@@ -113,13 +114,15 @@ def welcome_text(session):
     exam_state = "🎯 فعال" if session.exam_mode else "⚪️ غیرفعال"
     long_state = "📜 فعال" if session.long_mode else "⚪️ غیرفعال"
     tag_state = "🧠 روشن" if session.show_model else "⚪️ خاموش"
+    voice_state = "🔊 روشن" if session.voice_replies else "⚪️ خاموش"
     return (
         f"سلام! دستیار هوش مصنوعی در تلگرام آماده است.\n\n"
         f"⚙️ <b>موتور فعال:</b> <code>{session.model}</code>\n"
         f"💾 <b>وضعیت حافظه:</b> {mem_state}\n"
         f"🎯 <b>حالت آزمون:</b> {exam_state}\n"
         f"📜 <b>خروجی بلند:</b> {long_state}\n"
-        f"🧠 <b>برچسب مدل:</b> {tag_state}\n\n"
+        f"🧠 <b>برچسب مدل:</b> {tag_state}\n"
+        f"🔊 <b>پاسخ صوتی:</b> {voice_state}\n\n"
         f"👇 با دکمه‌های زیر می‌توانید بدون تایپ دستور، وضعیت‌ها را تغییر دهید.\n"
         f"🎙️ ویس، 🖼️ عکس و 🔗 لینک هم بفرستید؛ پاسخ یا خلاصه‌ی تحلیلی می‌دهم.\n\n"
         f"<b>دستورات:</b>\n"
@@ -132,6 +135,8 @@ def welcome_text(session):
         f"• /long_off : غیرفعال‌سازی خروجی بلند\n"
         f"• /tag_on : نوشتن نام مدل ته هر پاسخ\n"
         f"• /tag_off : خاموش کردن برچسب مدل\n"
+        f"• /voice_on : هر پاسخ یک پیام صوتی هم داشته باشد\n"
+        f"• /voice_off : فقط متن\n"
         f"• /memory_on : روشن کردن حافظه\n"
         f"• /memory_off : خاموش کردن حافظه\n"
         f"• /clear : پاکسازی سابقه مکالمه\n"
@@ -235,8 +240,25 @@ class TelegramApp:
         chat_id = message.chat.id
         self.bot.send_chat_action(chat_id, 'typing')
         extra = {"is_file": True} if is_file else {}
-        reply = run_chat(self._session(chat_id), user_text, image=image, memory_text=memory_text, **extra)
+        session = self._session(chat_id)
+        reply = run_chat(session, user_text, image=image, memory_text=memory_text, **extra)
         self.reply(message, reply, escape=True)
+        self._voice_reply(message, session, reply)
+
+    def _voice_reply(self, message, session, reply):
+        """With /voice_on, follow the text answer with a voice message. The text is already sent, so a failure stays silent."""
+        if not session.voice_replies:
+            return
+        chat_id = message.chat.id
+        self.bot.send_chat_action(chat_id, 'record_voice')
+        voice = tts_service.reply_voice(session, reply)
+        if voice is None:
+            return
+        try:
+            self._send_voice(chat_id, voice, message.message_id)
+        except Exception as e:
+            log.error("Telegram voice reply error: %s", short_err(e))
+            stats.record_error("tg-voice", e)
 
     def _answer_callback(self, call, text=None):
         try:

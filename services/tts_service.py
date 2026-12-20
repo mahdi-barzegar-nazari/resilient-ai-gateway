@@ -150,3 +150,24 @@ def make_voice(text):
         raise ToolError(NO_TEXT_TEXT)
     cleaned, truncated = limit_text(cleaned)
     return encode(synthesize(cleaned), truncated)
+
+
+def reply_voice(session, reply):
+    """The voice for the answer ``run_chat`` just produced when ``/voice_on`` is set, else ``None``. Never raises.
+
+    The text answer has already been sent, so a failure here (no key, quota, ffmpeg) only gets logged. Only a real answer is
+    spoken: ``run_chat`` stores it as ``session.last_answer``, and an error text or a quota notice does not start with it.
+    Exam mode answers (a bare letter line) are not read.
+    """
+    if not session.voice_replies or session.exam_mode or not clients.gemini_audio:
+        return None
+    answer = session.last_answer
+    if not answer or not reply.startswith(answer):
+        return None
+    try:
+        return make_voice(answer)
+    except ToolError as e:
+        log.info("Voice reply skipped: %s", e)
+    except Exception as e:
+        log.warning("Voice reply failed: %s", e)
+    return None

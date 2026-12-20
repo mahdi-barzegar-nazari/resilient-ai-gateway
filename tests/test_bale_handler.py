@@ -114,7 +114,7 @@ class MessageRoutingTests(BaleTestCase):
 
     def test_settings_commands(self):
         for action in ("fast", "smart", "gemini", "exam_on", "exam_off", "long_on", "long_off",
-                       "memory_on", "memory_off", "tag_on", "tag_off"):
+                       "memory_on", "memory_off", "tag_on", "tag_off", "voice_on", "voice_off"):
             with self.subTest(action=action):
                 self.app.handle_message(message(text=f"/{action}"))
                 self.assertEqual(self.texts()[-1], messages.BALE_ACTION_REPLIES[action])

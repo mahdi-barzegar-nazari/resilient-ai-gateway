@@ -48,13 +48,15 @@ def welcome_text(session):
     exam_state = "🎯 فعال" if session.exam_mode else "⚪️ غیرفعال"
     long_state = "📜 فعال" if session.long_mode else "⚪️ غیرفعال"
     tag_state = "🧠 روشن" if session.show_model else "⚪️ خاموش"
+    voice_state = "🔊 روشن" if session.voice_replies else "⚪️ خاموش"
     return (
         f"سلام! دستیار هوش مصنوعی در بله آماده است.\n"
         f"موتور فعال: {session.model}\n"
         f"وضعیت حافظه: {mem_state}\n"
         f"حالت آزمون: {exam_state}\n"
         f"خروجی بلند: {long_state}\n"
-        f"برچسب مدل: {tag_state}\n\n"
+        f"برچسب مدل: {tag_state}\n"
+        f"پاسخ صوتی: {voice_state}\n\n"
         f"🎙️ ویس، 🖼️ عکس و 🔗 لینک هم بفرستید؛ پاسخ یا خلاصه‌ی تحلیلی می‌دهم.\n\n"
         f"دستورات:\n"
         f"• /fast : فوق‌سریع Qwen\n"
@@ -66,6 +68,8 @@ def welcome_text(session):
         f"• /long_off : غیرفعال‌سازی خروجی بلند\n"
         f"• /tag_on : نوشتن نام مدل ته هر پاسخ\n"
         f"• /tag_off : خاموش کردن برچسب مدل\n"
+        f"• /voice_on : هر پاسخ یک پیام صوتی هم داشته باشد\n"
+        f"• /voice_off : فقط متن\n"
         f"• /memory_on : روشن کردن حافظه\n"
         f"• /memory_off : خاموش کردن حافظه\n"
         f"• /clear : پاکسازی تاریخچه مکالمه\n"
@@ -153,8 +157,14 @@ class BaleApp:
     def answer(self, chat_id, user_text, image=None, memory_text=None, is_file=False):
         """Shared reply path for text, transcribed voice, images, PDFs and other documents."""
         extra = {"is_file": True} if is_file else {}
-        reply = run_chat(self._session(chat_id), user_text, image=image, memory_text=memory_text, **extra)
+        session = self._session(chat_id)
+        reply = run_chat(session, user_text, image=image, memory_text=memory_text, **extra)
         self.send(chat_id, reply)
+        if session.voice_replies:
+            # The text is already sent, so a missing voice (no key, quota, upload error) stays silent.
+            voice = tts_service.reply_voice(session, reply)
+            if voice is not None:
+                self.send_voice(chat_id, voice)
 
     # ------------------------------------------------------------ media handlers
     def handle_voice(self, chat_id, voice):

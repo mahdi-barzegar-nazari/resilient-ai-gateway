@@ -387,6 +387,7 @@ failover takes over, and the key pool does not rotate keys on it because every o
 | `/debug <error or code>` | Root cause → step-by-step fix → corrected code → prevention |
 | `/tr [language] <text>` | Translation only, no commentary. Without a language: Arabic-script text → English, anything else → Persian. `/tr de <text>` picks the target (en, fa, ar, tr, az, de, fr, es, it, pt, ru, uk, pl, nl, zh, ja, ko, hi, ur; English or Persian names work too). Max `TRANSLATE_MAX_CHARS` (8000) characters |
 | `/say [text]` | Reads the text aloud as a voice message (a bare `/say` reads the last answer). Code, links and emoji are skipped; at most `TTS_MAX_CHARS` (1500) characters. Needs a Gemini key; sent as an OGG/Opus voice message when ffmpeg is available, else as a WAV file |
+| `/voice_on` `/voice_off` | Every answer also arrives as a voice message (same as `/say`; default off). The text is sent first; if the voice fails nothing else changes |
 | `/read <url>` | Cleaned full text of a page (text proxy for blocked sites) |
 | `/wiki <topic>` | Full Wikipedia article text (Persian or English) |
 | `/arxiv <query or id>` | Search papers, or show an abstract |

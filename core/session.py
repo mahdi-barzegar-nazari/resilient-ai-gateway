@@ -18,6 +18,7 @@ SETTING_ACTIONS = (
     "exam_on", "exam_off",
     "long_on", "long_off",
     "tag_on", "tag_off",
+    "voice_on", "voice_off",
 )
 
 
@@ -29,6 +30,7 @@ class Session:
     long_mode: bool = False
     last_answer: str = ""            # the last chat answer (text only), read aloud by a bare /say; never stored with the memory
     show_model: bool = False         # /tag_on: end every chat answer with a fixed line naming the model that wrote it
+    voice_replies: bool = False      # /voice_on: every chat answer is also sent as a voice message (Gemini TTS)
     history: List[dict] = field(default_factory=list)
     quiz: Optional[dict] = None          # the question currently waiting for an answer
     quiz_stats: Optional[dict] = None    # score, topic, recent questions
@@ -59,6 +61,10 @@ class Session:
             self.show_model = True
         elif action == "tag_off":
             self.show_model = False
+        elif action == "voice_on":
+            self.voice_replies = True
+        elif action == "voice_off":
+            self.voice_replies = False
         else:
             return False
         return True

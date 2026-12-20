@@ -65,10 +65,14 @@ class PanelTests(TelegramTestCase):
         self.assertEqual(
             [b.callback_data for b in self.buttons(markup)],
             ["cmd:fast", "cmd:smart", "cmd:gemini", "cmd:memory_on", "cmd:memory_off",
-             "cmd:exam_on", "cmd:exam_off", "cmd:long_on", "cmd:long_off", "cmd:tag_on", "cmd:tag_off"],
+             "cmd:exam_on", "cmd:exam_off", "cmd:long_on", "cmd:long_off", "cmd:tag_on", "cmd:tag_off",
+             "cmd:voice_on", "cmd:voice_off"],
         )
         marked = [b.text for b in self.buttons(markup) if b.text.startswith("✅")]
-        self.assertEqual(marked, ["✅ ⚡️ سریع", "✅ 💾 حافظه خاموش", "✅ 🎯 آزمون خاموش", "✅ 📜 بلند خاموش", "✅ 🧠 برچسب مدل خاموش"])
+        self.assertEqual(
+            marked,
+            ["✅ ⚡️ سریع", "✅ 💾 حافظه خاموش", "✅ 🎯 آزمون خاموش", "✅ 📜 بلند خاموش", "✅ 🧠 برچسب مدل خاموش", "✅ 🔊 پاسخ صوتی خاموش"],
+        )
         self.assertTrue(all(len(b.callback_data) <= 64 for b in self.buttons(markup)))
 
     def test_welcome_fits_in_a_single_message(self):
@@ -120,7 +124,7 @@ class PanelTests(TelegramTestCase):
 
     def test_setting_commands_reply_with_the_configured_texts(self):
         for action in ("fast", "smart", "gemini", "exam_on", "exam_off", "long_on", "long_off",
-                       "memory_on", "memory_off", "tag_on", "tag_off"):
+                       "memory_on", "memory_off", "tag_on", "tag_off", "voice_on", "voice_off"):
             with self.subTest(action=action):
                 self.rec.calls.clear()
                 self.app._make_setting_handler(action)(tg_message(chat=3, text=f"/{action}"))
