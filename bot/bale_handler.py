@@ -11,7 +11,7 @@ import requests
 
 import config
 from bot import messages
-from core import admin, bans, stats
+from core import admin, bans, reminders, stats
 from core.errors import ToolError
 from core.pipeline import run_chat
 from core.ratelimit import check_rate_limit, is_long_request, is_metered_tool
@@ -78,6 +78,7 @@ def welcome_text(session):
         f"• /debug متن خطا : ریشه‌یابی باگ و کد اصلاح‌شده\n"
         f"• /tr متن : ترجمه (/tr de متن برای زبان دلخواه)\n"
         f"• /say متن : خواندن متن با صدا (فقط /say = خواندن آخرین پاسخ)\n"
+        f"• /remind 30m متن : یادآوری (/reminders فهرست، /remind_del شماره حذف)\n"
         f"• /read لینک : متن کامل صفحه‌ی وب\n"
         f"• /wiki موضوع : متن مقاله‌ی ویکی‌پدیا\n"
         f"• /arxiv عبارت یا شناسه : جستجوی مقاله و چکیده\n"
@@ -108,6 +109,17 @@ class BaleApp:
                 stats.record_error("bale-send", e)
             if index < len(chunks) - 1:
                 time.sleep(0.4)
+
+    def send_reminder(self, chat_id, text):
+        """Delivery of a due reminder (called from the reminder thread). Unlike ``send`` it raises, so a failure is retried."""
+        resp = requests.post(f"{self.base_url}/sendMessage", json={"chat_id": chat_id, "text": text}, timeout=10)
+        resp.raise_for_status()
+        try:
+            ok = resp.json().get("ok", True)
+        except ValueError:
+            ok = True
+        if not ok:
+            raise RuntimeError("Bale refused the message")
 
     def send_voice(self, chat_id, voice):
         """Upload the audio (``sendVoice`` for OGG/Opus, else ``sendDocument``). Returns True when Bale accepted it."""
@@ -270,6 +282,9 @@ class BaleApp:
             return False
         cmd, arg = split_command(user_text)
 
+        if cmd in reminders.COMMANDS:
+            self.send(chat_id, reminders.run_command(PLATFORM_BALE, chat_id, cmd, arg))
+            return True
         if cmd in TOOLS:
             # /wiki and /arxiv only call free public APIs, so they do not use the AI quota.
             if is_metered_tool(cmd) and not self._within_limit(chat_id, user_id):

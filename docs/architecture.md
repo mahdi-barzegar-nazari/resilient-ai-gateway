@@ -83,7 +83,9 @@ Routing rules, all in `services/ai_router.py`:
 
 ## Output-token caps
 
-`/say` is not a `TOOLS` entry because its answer is a file, not text: both adapters call `services/tts_service.py` (`make_voice`: clean and cut the text, Gemini TTS through the audio-aware `clients.gemini_audio`, then OGG/Opus via ffmpeg when one can be found, else the WAV) and upload the result themselves (`sendVoice`, falling back to `sendDocument`). `/voice_on` (`Session.voice_replies`) makes both adapters call `tts_service.reply_voice(session, reply)` after the text answer is sent; it never raises. A bare `/say` reads `Session.last_answer`, which `run_chat` sets after every answer.
+`/say` is not a `TOOLS` entry because its answer is a file, not text: both adapters call `services/tts_service.py` (`make_voice`: clean and cut the text, Gemini TTS through the audio-aware `clients.gemini_audio`, then OGG/Opus via ffmpeg when one can be found, else the WAV) and upload the result themselves (`sendVoice`, falling back to `sendDocument`). Reminders: `services/reminder_time.py` (reading and showing times, Jalali conversion, pure), `services/reminder_store.py` (Supabase over REST, or memory), `core/reminders.py` (`ReminderService`: write-through changes, an in-memory copy of the waiting reminders, a daemon thread that delivers what is due, the three commands). `main.py` registers each adapter's `send_reminder` and starts the thread. See `docs/reminders.md`.
+
+`/voice_on` (`Session.voice_replies`) makes both adapters call `tts_service.reply_voice(session, reply)` after the text answer is sent; it never raises. A bare `/say` reads `Session.last_answer`, which `run_chat` sets after every answer.
 
 Documents other than PDF (text, code, `.docx`, `.zip`) go through `services/file_service.py`: the file becomes one fenced prompt inside the bot, `run_chat(..., is_file=True)` skips link fetching and web search for it, and every read is capped on the bytes actually read (no disk, no XML parser, no archive inflated past its caps).
 

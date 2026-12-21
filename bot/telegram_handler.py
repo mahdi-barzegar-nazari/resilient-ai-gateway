@@ -16,6 +16,7 @@ from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 import config
 from bot import messages
 from core import admin, bans, stats
+from core import reminders
 from core.errors import ToolError
 from core.pipeline import run_chat
 from core.ratelimit import check_rate_limit, is_long_request, is_metered_tool
@@ -146,6 +147,7 @@ def welcome_text(session):
         f"• /debug متن خطا : ریشه‌یابی باگ و کد اصلاح‌شده\n"
         f"• /tr متن : ترجمه (/tr de متن برای زبان دلخواه)\n"
         f"• /say متن : خواندن متن با صدا (فقط /say = خواندن آخرین پاسخ)\n"
+        f"• /remind 30m متن : یادآوری (/reminders فهرست، /remind_del شماره حذف)\n"
         f"• /read لینک : متن کامل صفحه‌ی وب\n"
         f"• /wiki موضوع : متن مقاله‌ی ویکی‌پدیا\n"
         f"• /arxiv عبارت یا شناسه : جستجوی مقاله و چکیده\n"
@@ -180,6 +182,7 @@ class TelegramApp:
         b.message_handler(commands=['web', 'search'])(self.on_web)
         b.message_handler(commands=list(TOOLS))(self.on_tool)
         b.message_handler(commands=['say'])(self.on_say)
+        b.message_handler(commands=list(reminders.COMMANDS))(self.on_reminder)
         b.message_handler(commands=['quiz'])(self.on_quiz)
         b.message_handler(commands=['quiz_stop'])(self.on_quiz_stop)
         b.callback_query_handler(func=lambda call: bool(call.data) and call.data.startswith("quiz:"))(self.on_quiz_callback)
@@ -370,6 +373,16 @@ class TelegramApp:
         chat_id = message.chat.id
         self.bot.send_chat_action(chat_id, 'typing')
         self.reply(message, run_tool(cmd, arg, self._session(chat_id).model), escape=True)
+
+    @_authorized
+    def on_reminder(self, message):
+        """/remind, /reminders, /remind_del: no AI call, so they are free of the rate limit; the pending cap protects the store."""
+        cmd, arg = split_command(message.text)
+        self.reply(message, reminders.run_command(PLATFORM_TELEGRAM, message.chat.id, cmd, arg), escape=True)
+
+    def send_reminder(self, chat_id, text):
+        """Delivery of a due reminder (called from the reminder thread). Plain text; raises when Telegram refuses."""
+        self.bot.send_message(chat_id, text)
 
     @_authorized
     def on_say(self, message):

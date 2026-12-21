@@ -23,6 +23,7 @@ def _secrets():
         config.GROQ_API_KEY,
         config.GEMINI_API_KEY,
         config.TAVILY_API_KEY,
+        config.SUPABASE_KEY,
         # every key of the *_API_KEYS lists (rotation), not only the singular variables
         *config.api_keys("groq"),
         *config.api_keys("gemini"),

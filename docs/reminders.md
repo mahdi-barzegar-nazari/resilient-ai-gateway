@@ -1,0 +1,59 @@
+# Reminders (`/remind`)
+
+```
+/remind 30m تماس با علی            in 30 minutes
+/remind 2 ساعت دیگه قرص            in 2 hours
+/remind 18:30 جلسه                 today at 18:30 (tomorrow if that time has passed)
+/remind فردا 9:00 تحویل تمرین       tomorrow at 09:00
+/remind 1405/10/05 18:30 تولد       a Jalali date (a year below 1700); 2026-12-26 18:30 works too
+/reminders                          your waiting reminders
+/remind_del 12                      delete one (or: /remind_del all)
+```
+
+Times are in `REMINDER_TZ` (default `Asia/Tehran`). The confirmation shows the Jalali and the Gregorian date, so a wrong reading is
+visible at once. A reminder is delivered within about `REMINDER_CHECK_SECONDS` (20) seconds of its time, in the chat where it was set.
+
+## Keeping reminders across restarts (Supabase, free)
+
+Render's free plan forgets everything on a restart or when the service sleeps. Without Supabase the reminders live in memory
+only and the confirmation says so. With it they survive.
+
+1. Create a free project at supabase.com (any name and region, set a database password and keep it).
+2. Open **SQL Editor**, paste this and run it. It creates the table and lets **only the server-side secret key** touch it:
+
+```sql
+create table public.reminders (
+  id         bigint generated always as identity primary key,
+  platform   text        not null,
+  chat_id    bigint      not null,
+  due_at     timestamptz not null,
+  text       text        not null,
+  created_at timestamptz not null default now()
+);
+alter table public.reminders enable row level security;
+revoke all on table public.reminders from anon, authenticated, service_role;
+grant select, insert, update, delete on table public.reminders to service_role;
+```
+
+3. **Project Settings → API Keys**: copy the **Project URL** (`https://xxxx.supabase.co`) and the **secret** key (`sb_secret_...`;
+   on an older project the `service_role` key). Never use the publishable / `anon` key, and never put either in the repo.
+4. In Render → your service → **Environment**, add `SUPABASE_URL` and `SUPABASE_KEY`, then save (Render redeploys).
+5. Test: `/remind 2m test`, then **Manual Deploy** in Render, and the reminder still arrives.
+
+The secret key bypasses row-level security, so it is as sensitive as a password: only Render's environment should hold it. The bot
+redacts it from logs and error messages. If it ever leaks, rotate it in the same Supabase page.
+
+A free Supabase project is paused after a week with too little database activity. The bot reads one row every
+`REMINDER_KEEPALIVE_HOURS` (12) hours to prevent that, as long as the bot itself is awake (the cron-job.org ping does that).
+A paused project can be resumed from the Supabase dashboard; nothing is lost.
+
+## Behaviour worth knowing
+
+- The waiting reminders are loaded once at start and kept in memory; the database is touched only when you add or delete one, when
+  one is delivered, and by the keep-alive.
+- If the bot was down when a reminder came due, it is delivered at the next start with a note that it is late.
+- Delivery is "at least once": a crash between sending and deleting can send the same reminder twice, but never loses it.
+- A reminder whose chat refuses the message (the bot was blocked) is retried 5 times and then dropped.
+- Limits: `REMINDER_MAX_PENDING` (20 per chat), `REMINDER_MAX_DAYS` (366 ahead), `REMINDER_MAX_CHARS` (500). `/remind` calls no AI, so
+  it does not count against the rate limit.
+- Not supported yet: repeating reminders, snoozing, and weekday names ("next Friday").

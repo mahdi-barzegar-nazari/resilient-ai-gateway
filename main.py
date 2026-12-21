@@ -36,11 +36,19 @@ def main():
     from services.health_server import start_in_background
     from bot.bale_handler import BaleApp
     from bot.telegram_handler import TelegramApp
+    from core.session import PLATFORM_BALE, PLATFORM_TELEGRAM
 
     start_in_background()
 
     bale = BaleApp(config.BALE_BOT_TOKEN) if config.BALE_BOT_TOKEN else None
     telegram = TelegramApp(config.TELEGRAM_BOT_TOKEN) if config.TELEGRAM_BOT_TOKEN else None
+
+    from core import reminders
+    if telegram:
+        reminders.service.register_sender(PLATFORM_TELEGRAM, telegram.send_reminder)
+    if bale:
+        reminders.service.register_sender(PLATFORM_BALE, bale.send_reminder)
+    reminders.service.start()
 
     if bale and telegram:
         threading.Thread(target=bale.run, name="bale-polling", daemon=True).start()

@@ -24,6 +24,7 @@ class MainTests(unittest.TestCase):
         self.telegram_cls = mock.patch("bot.telegram_handler.TelegramApp").start()
         self.bale_cls = mock.patch("bot.bale_handler.BaleApp").start()
         self.thread_cls = mock.patch("threading.Thread").start()
+        self.reminders = mock.patch("core.reminders.service").start()  # no real delivery thread in these tests
         self.addCleanup(mock.patch.stopall)
 
     def test_refuses_to_start_without_any_bot_token(self):
@@ -40,6 +41,17 @@ class MainTests(unittest.TestCase):
         self.assertTrue(self.thread_cls.call_args.kwargs["daemon"])
         self.thread_cls.return_value.start.assert_called_once()
         self.telegram_cls.return_value.run.assert_called_once()
+
+    def test_reminder_delivery_is_wired_to_each_configured_platform_and_started(self):
+        main.main()
+        senders = {c.args[0]: c.args[1] for c in self.reminders.register_sender.call_args_list}
+        self.assertEqual(senders, {"tg": self.telegram_cls.return_value.send_reminder, "bale": self.bale_cls.return_value.send_reminder})
+        self.reminders.start.assert_called_once()
+
+    def test_only_the_configured_platform_gets_a_reminder_sender(self):
+        with mock.patch.object(config, "BALE_BOT_TOKEN", None):
+            main.main()
+        self.assertEqual([c.args[0] for c in self.reminders.register_sender.call_args_list], ["tg"])
 
     def test_telegram_only(self):
         with mock.patch.object(config, "BALE_BOT_TOKEN", None):

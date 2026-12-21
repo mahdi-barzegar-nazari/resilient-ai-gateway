@@ -180,3 +180,17 @@ RATE_LIMIT_EXEMPT_BALE_IDS = _parse_user_ids(os.environ.get("RATE_LIMIT_EXEMPT_B
 
 # ---------------------------------------------------------------- endpoints
 BALE_API_BASE = "https://tapi.bale.ai"
+
+
+# ---------------------------------------------------------------- reminders (/remind)
+# Reminders survive a restart only with Supabase (a free project; see docs/reminders.md). Without both values they live in memory.
+# SUPABASE_KEY is the server-side secret key (sb_secret_..., or the legacy service_role key): never the publishable/anon key.
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()
+REMINDER_TZ = os.environ.get("REMINDER_TZ", "").strip() or "Asia/Tehran"
+REMINDER_MAX_PENDING = _env_number("REMINDER_MAX_PENDING", 20, int, 1)   # waiting reminders per chat
+REMINDER_MAX_DAYS = _env_number("REMINDER_MAX_DAYS", 366, int, 1)        # how far ahead a reminder may be set
+REMINDER_MAX_CHARS = _env_number("REMINDER_MAX_CHARS", 500, int, 20)     # longest reminder text
+# A tiny Supabase read every this many hours counts as activity, so a free project is not paused after a quiet week. 0 = off.
+REMINDER_KEEPALIVE_HOURS = _env_number("REMINDER_KEEPALIVE_HOURS", 12.0, float, 0)
+REMINDER_CHECK_SECONDS = _env_number("REMINDER_CHECK_SECONDS", 20.0, float, 1)  # how often due reminders are looked for

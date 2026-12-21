@@ -65,3 +65,8 @@ services:
       # Identical search queries are reused for this many seconds. 0 turns the cache off.
       - key: SEARCH_CACHE_TTL_SECONDS
         value: "600"
+      # Optional: keeps /remind reminders across restarts (free Supabase project; the secret key, see docs/reminders.md).
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_KEY
+        sync: false
