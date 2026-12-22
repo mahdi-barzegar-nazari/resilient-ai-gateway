@@ -16,6 +16,8 @@ and long-timeout PDF) share one pool, so a cooldown learned through one applies 
 """
 from types import SimpleNamespace
 
+import requests
+
 import config
 from groq import Groq
 from google import genai
@@ -110,6 +112,57 @@ def build_gemini_audio(keys, timeout_ms, pool=None, make=_make_gemini):
     return _rotating(pool, by_key, lambda c, *a, **kw: c.models.generate_content(*a, **kw), _empty_gemini_audio)
 
 
+class ProviderError(RuntimeError):
+    """An error the third provider reported in the body of a 200 answer; ``status_code`` lets the key pool classify it."""
+
+    def __init__(self, message, status_code=None):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def _fallback_text(resp):
+    """The answer text of an OpenAI-style chat response (a dict), or ``""``."""
+    try:
+        return (resp["choices"][0]["message"]["content"] or "").strip()
+    except (KeyError, IndexError, TypeError, AttributeError):
+        return ""
+
+
+def fallback_hit_cap(resp):
+    try:
+        return str(resp["choices"][0]["finish_reason"]).lower() == "length"
+    except (KeyError, IndexError, TypeError, AttributeError):
+        return False
+
+
+def _empty_fallback_answer(resp):
+    return None if (_fallback_text(resp) or fallback_hit_cap(resp)) else EMPTY_ANSWER
+
+
+def build_fallback_chat(keys, base_url, timeout, pool=None, http=requests):
+    """``f(**payload)`` -> the parsed JSON of ``POST {base_url}/chat/completions`` on any OpenAI-compatible API.
+
+    Keys rotate exactly like the other providers' (pass ``pool`` to share its state). An ``error`` object in a 200 answer (OpenRouter
+    reports upstream failures this way) is raised as a ``ProviderError`` carrying the error's own status code.
+    """
+    pool = pool or KeyPool("fallback", lambda: keys)
+
+    def post(key, payload):
+        resp = http.post(
+            f"{base_url}/chat/completions", json=payload, timeout=timeout,
+            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        if isinstance(data, dict) and data.get("error") and not data.get("choices"):
+            error = data["error"] if isinstance(data["error"], dict) else {"message": data["error"]}
+            code = error.get("code")
+            raise ProviderError(str(error.get("message") or "provider error")[:200], code if isinstance(code, int) else None)
+        return data
+
+    return lambda **payload: pool.call(lambda key: post(key, payload), _empty_fallback_answer)
+
+
 _groq_keys = config.api_keys("groq")
 _gemini_keys = config.api_keys("gemini")
 
@@ -126,4 +179,9 @@ gemini_client = build_gemini_client(_gemini_keys, 60000, gemini_pool) if _gemini
 
 # Large PDFs can take well over 60 s to process, so they get a dedicated long-timeout client.
 gemini_pdf_client = build_gemini_client(_gemini_keys, 180000, gemini_pool) if _gemini_keys else None
+fallback_pool = KeyPool("fallback", lambda: config.api_keys("fallback"))
+fallback_chat = (
+    build_fallback_chat(config.api_keys("fallback"), config.FALLBACK_BASE_URL, config.FALLBACK_TIMEOUT_SECONDS, fallback_pool)
+    if config.api_keys("fallback") and config.FALLBACK_BASE_URL.startswith("https://") else None
+)
 gemini_audio = build_gemini_audio(_gemini_keys, config.TTS_TIMEOUT_MS, gemini_pool) if _gemini_keys else None  # /say

@@ -23,7 +23,7 @@ def main():
     if not config.TELEGRAM_BOT_TOKEN and not config.BALE_BOT_TOKEN:
         log.error("Neither TELEGRAM_BOT_TOKEN nor BALE_BOT_TOKEN is set; nothing to run. See .env.example.")
         return 1
-    if not config.api_keys("groq") and not config.api_keys("gemini"):
+    if not config.api_keys("groq") and not config.api_keys("gemini") and not config.api_keys("fallback"):
         log.warning("No GROQ_API_KEY(S) / GEMINI_API_KEY(S) configured: the bot will reply that AI services are unavailable.")
     log.info("API keys loaded: groq=%d gemini=%d tavily=%d",
              len(config.api_keys("groq")), len(config.api_keys("gemini")), len(config.api_keys("tavily")))

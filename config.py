@@ -60,9 +60,14 @@ GROQ_API_KEYS = parse_api_keys(os.environ.get("GROQ_API_KEYS"))
 GEMINI_API_KEYS = parse_api_keys(os.environ.get("GEMINI_API_KEYS"))
 TAVILY_API_KEYS = parse_api_keys(os.environ.get("TAVILY_API_KEYS"))
 
+# Third, last-resort text provider: any OpenAI-compatible chat API (default OpenRouter's free router). Used only when the two
+# main providers both failed; see services/ai_router.py. Text only: images, PDFs and voice never go there.
+FALLBACK_API_KEY = os.environ.get("FALLBACK_API_KEY")
+FALLBACK_API_KEYS = parse_api_keys(os.environ.get("FALLBACK_API_KEYS"))
+
 
 def api_keys(provider):
-    """Effective keys of ``"groq"``, ``"gemini"`` or ``"tavily"``: the singular variable first, then the list.
+    """Effective keys of ``"groq"``, ``"gemini"``, ``"tavily"`` or ``"fallback"``: the singular variable first, then the list.
 
     Evaluated at call time, so tests can patch either variable.
     """
@@ -70,6 +75,7 @@ def api_keys(provider):
         "groq": (GROQ_API_KEY, GROQ_API_KEYS),
         "gemini": (GEMINI_API_KEY, GEMINI_API_KEYS),
         "tavily": (TAVILY_API_KEY, TAVILY_API_KEYS),
+        "fallback": (FALLBACK_API_KEY, FALLBACK_API_KEYS),
     }[provider]
     return parse_api_keys(singular, plural)
 
@@ -194,3 +200,14 @@ REMINDER_MAX_CHARS = _env_number("REMINDER_MAX_CHARS", 500, int, 20)     # longe
 # A tiny Supabase read every this many hours counts as activity, so a free project is not paused after a quiet week. 0 = off.
 REMINDER_KEEPALIVE_HOURS = _env_number("REMINDER_KEEPALIVE_HOURS", 12.0, float, 0)
 REMINDER_CHECK_SECONDS = _env_number("REMINDER_CHECK_SECONDS", 20.0, float, 1)  # how often due reminders are looked for
+
+
+# ---------------------------------------------------------------- third provider (last resort)
+# FALLBACK_BASE_URL must be https (the key travels with every request). MODEL_FALLBACK defaults to OpenRouter's free router,
+# which picks a free model per request, so the setting does not go stale when a free model is retired. Free OpenRouter models
+# allow about 50 requests per day per account, which is enough for a last resort and not for the main path.
+FALLBACK_BASE_URL = (os.environ.get("FALLBACK_BASE_URL", "").strip() or "https://openrouter.ai/api/v1").rstrip("/")
+MODEL_FALLBACK = os.environ.get("MODEL_FALLBACK", "").strip() or "openrouter/free"
+FALLBACK_LABEL = os.environ.get("FALLBACK_LABEL", "").strip() or "OpenRouter"   # shown in the model tag and the failover note
+FALLBACK_MAX_TOKENS = _env_number("FALLBACK_MAX_TOKENS", 1500, int, 100)       # normal answers; long mode uses LONG_MODE_MAX_TOKENS
+FALLBACK_TIMEOUT_SECONDS = _env_number("FALLBACK_TIMEOUT_SECONDS", 45.0, float, 5)

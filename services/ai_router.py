@@ -1,4 +1,4 @@
-"""Central LLM router: Groq <-> Gemini with automatic, transparent failover.
+"""Central LLM router: Groq <-> Gemini with automatic, transparent failover, and an optional third provider as a last resort.
 
 Routing rules
 -------------
@@ -6,6 +6,8 @@ Routing rules
 * The user's selected model decides which provider is tried first.
 * If the first provider fails (HTTP 429, timeout, empty answer ...) the same request is
   replayed on the other provider and a short note is appended to the answer.
+* A third, optional provider (any OpenAI-compatible API, ``FALLBACK_*`` settings, OpenRouter's free router by default) is tried only
+  after both main providers failed, or when it is the only one configured. It is text only and rate limited by its own free tier.
 * In exam mode the note is suppressed so the machine-readable answer-sheet line survives.
 * Live web context is added to the prompt before the first provider is called, on the Groq-first and the Gemini-first path
   alike, and the same enriched prompt is replayed on failover: at most one search per user message. A search planner
@@ -25,7 +27,7 @@ import config
 from core import stats
 from core.prompts import (
     BASE_SYSTEM_PROMPT, EXAM_SYSTEM_PROMPT, LONG_SYSTEM_PROMPT,
-    FAILOVER_NOTE_TO_GEMINI, FAILOVER_NOTE_TO_GROQ,
+    FAILOVER_NOTE_TO_FALLBACK, FAILOVER_NOTE_TO_GEMINI, FAILOVER_NOTE_TO_GROQ,
 )
 from services import clients, truncation
 from services.media_service import PDF_MIME
@@ -154,7 +156,42 @@ def call_groq(user_text, sys_prompt, model_name, history, is_exam=False, is_long
     return text
 
 
+def call_fallback(user_text, sys_prompt, history, is_exam=False, is_long=False):
+    """Call the third provider (OpenAI-compatible chat API). Raises on any error or empty answer; a cut-off answer is returned."""
+    if not clients.fallback_chat:
+        raise RuntimeError("FALLBACK_API_KEY is not configured")
+    if is_exam:
+        max_tok = 600  # a little above Groq's 300: free "reasoning" models spend part of the cap thinking
+    elif is_long:
+        max_tok = config.LONG_MODE_MAX_TOKENS
+    else:
+        max_tok = config.FALLBACK_MAX_TOKENS
+    messages = [{"role": "system", "content": sys_prompt}] + list(history) + [{"role": "user", "content": user_text}]
+    resp = clients.fallback_chat(
+        model=config.MODEL_FALLBACK, messages=messages, temperature=0.1 if (is_exam or is_long) else 0.2, max_tokens=max_tok,
+    )
+    text = clients._fallback_text(resp)
+    cut = clients.fallback_hit_cap(resp)
+    if not text:
+        if cut:
+            log.warning("%s used its whole %d-token output cap before any visible text", config.FALLBACK_LABEL, max_tok)
+            raise RuntimeError(f"پاسخ {config.FALLBACK_LABEL} پیش از نوشتن متن به سقف خروجی رسید")
+        raise RuntimeError(f"پاسخ خالی از {config.FALLBACK_LABEL}")
+    if cut:
+        log.info("%s answer was cut at its %d-token output cap and is returned as is", config.FALLBACK_LABEL, max_tok)
+    return text
+
+
 GEMINI_LABEL = "Gemini"
+
+
+class _Provider:
+    """One link of the failover chain. ``key`` names it in the failover statistics, ``name`` in logs and errors, ``label`` in the
+    model tag, ``note`` is the line appended to an answer it wrote after an earlier provider failed, ``client`` is ``None``
+    when it is not configured."""
+
+    def __init__(self, key, name, label, note, client, call):
+        self.key, self.name, self.label, self.note, self.client, self.call = key, name, label, note, client, call
 
 
 def groq_label(model_name):
@@ -196,7 +233,7 @@ def process_ai_query(user_text, model_name=None, use_memory=False, history_list=
 
     history = list(history_list) if (use_memory and history_list and not is_exam) else []
 
-    if not clients.gemini_client and not clients.groq_client:
+    if not clients.gemini_client and not clients.groq_client and not clients.fallback_chat:
         return "سرویس‌های هوش مصنوعی پیکربندی نشده‌اند.", ""
 
     # Multimodal input: Gemini only
@@ -213,38 +250,30 @@ def process_ai_query(user_text, model_name=None, use_memory=False, history_list=
     # One search at most, made before the first provider is called and reused if the request fails over.
     enriched = with_web_context(user_text, is_exam, use_web, history=history, sources=web_sources)
 
-    if gemini_first:
-        try:
-            text = call_gemini(enriched, sys_prompt, history, is_exam, is_long)
-            _mark(served_by, GEMINI_LABEL)
-            return text, ""
-        except Exception as e1:
-            log.warning("[failover] Gemini failed: %s", short_err(e1))
-            if not clients.groq_client:
-                raise
-            stats.record_failover("gemini→groq", e1)
-            try:
-                text = call_groq(enriched, sys_prompt, groq_model, history, is_exam, is_long)
-            except Exception as e2:
-                raise RuntimeError(f"Gemini ({short_err(e1)}) | Groq ({short_err(e2)})")
-            _mark(served_by, groq_label(groq_model))
-            return text, ("" if is_exam else FAILOVER_NOTE_TO_GROQ)
+    gemini = _Provider("gemini", "Gemini", GEMINI_LABEL, FAILOVER_NOTE_TO_GEMINI, clients.gemini_client,
+                       lambda: call_gemini(enriched, sys_prompt, history, is_exam, is_long))
+    groq = _Provider("groq", "Groq", groq_label(groq_model), FAILOVER_NOTE_TO_GROQ, clients.groq_client,
+                     lambda: call_groq(enriched, sys_prompt, groq_model, history, is_exam, is_long))
+    fallback = _Provider("fallback", config.FALLBACK_LABEL, config.FALLBACK_LABEL,
+                         FAILOVER_NOTE_TO_FALLBACK.format(label=config.FALLBACK_LABEL), clients.fallback_chat,
+                         lambda: call_fallback(enriched, sys_prompt, history, is_exam, is_long))
+    chain = [p for p in ((gemini, groq) if gemini_first else (groq, gemini)) + (fallback,) if p.client]
 
-    try:
-        text = call_groq(enriched, sys_prompt, groq_model, history, is_exam, is_long)
-        _mark(served_by, groq_label(groq_model))
-        return text, ""
-    except Exception as e1:
-        log.warning("[failover] Groq failed: %s", short_err(e1))
-        if not clients.gemini_client:
-            raise
-        stats.record_failover("groq→gemini", e1)
+    errors = []
+    for position, provider in enumerate(chain):
         try:
-            text = call_gemini(enriched, sys_prompt, history, is_exam, is_long)
-        except Exception as e2:
-            raise RuntimeError(f"Groq ({short_err(e1)}) | Gemini ({short_err(e2)})")
-        _mark(served_by, GEMINI_LABEL)
-        return text, ("" if is_exam else FAILOVER_NOTE_TO_GEMINI)
+            text = provider.call()
+        except Exception as e:
+            log.warning("[failover] %s failed: %s", provider.name, short_err(e))
+            errors.append((provider, e))
+            if position + 1 < len(chain):
+                stats.record_failover(f"{provider.key}→{chain[position + 1].key}", e)
+            continue
+        _mark(served_by, provider.label)
+        return text, ("" if (position == 0 or is_exam) else provider.note)
+    if len(errors) == 1:
+        raise errors[0][1]
+    raise RuntimeError(" | ".join(f"{p.name} ({short_err(e)})" for p, e in errors))
 
 
 def quick_web_answer(query):

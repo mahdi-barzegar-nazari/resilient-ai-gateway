@@ -91,6 +91,7 @@ python main.py
 | `GROQ_API_KEY` | یکی از دو کلید AI | مدل‌های متنی و Whisper |
 | `GEMINI_API_KEY` | یکی از دو کلید AI | مدل جایگزین، **عکس و PDF** |
 | `TAVILY_API_KEY` | اختیاری | جستجوی وب، خلاصه‌ی لینک، `/read` |
+| `FALLBACK_API_KEY` `FALLBACK_API_KEYS` | اختیاری | ارائه‌دهنده‌ی سوم، فقط به‌عنوان آخرین پشتیبان وقتی Groq و Gemini هر دو جواب ندهند. هر API سازگار با OpenAI؛ پیش‌فرض OpenRouter (مدل‌های رایگان: حدود ۵۰ درخواست در روز). تنظیم با `FALLBACK_BASE_URL` (https)، `MODEL_FALLBACK` (`openrouter/free`)، `FALLBACK_LABEL`، `FALLBACK_MAX_TOKENS` (۱۵۰۰) و `FALLBACK_TIMEOUT_SECONDS` (۴۵). |
 | `GROQ_API_KEYS` `GEMINI_API_KEYS` `TAVILY_API_KEYS` | اختیاری | کلیدهای اضافه، جداشده با کاما؛ با متغیرهای تکیِ بالا ادغام می‌شوند (فاصله و آیتم خالی نادیده گرفته می‌شود و تکراری‌ها حذف می‌شوند). با دو کلید یا بیشتر برای یک سرویس‌دهنده، درخواست‌ها به‌نوبت چرخانده می‌شوند. |
 | `KEY_MAX_ATTEMPTS` `KEY_RETRY_BUDGET_SECONDS` | اختیاری | سقف چرخش: تعداد کلیدهایی که برای هر درخواست امتحان می‌شود (پیش‌فرض ۳) و زمانی که پس از آن دیگر کلید تازه‌ای امتحان نمی‌شود (پیش‌فرض ۹۰ ثانیه) |
 | `KEY_COOLDOWN_RATE_LIMIT` `KEY_COOLDOWN_RATE_LIMIT_MAX` `KEY_COOLDOWN_TRANSIENT` `KEY_COOLDOWN_AUTH` | اختیاری | ثانیه‌هایی که کلید کنار گذاشته می‌شود: پس از ۴۲۹ بدون `Retry-After` (۶۰)، سقف `Retry-After` (۳۰۰)، تایم‌اوت، قطع اتصال یا خطای ۵xx (۱۵)، و ۴۰۱/۴۰۳ (۳۶۰۰) |

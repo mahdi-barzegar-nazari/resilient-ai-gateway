@@ -107,6 +107,7 @@ Each provider also accepts several keys (`GROQ_API_KEYS`, `GEMINI_API_KEYS`, `TA
 | `GROQ_API_KEY` | one of the AI keys | Text models and Whisper |
 | `GEMINI_API_KEY` | one of the AI keys | Fallback text, **images, PDFs** |
 | `TAVILY_API_KEY` | optional | Web search, link summaries, `/read` |
+| `FALLBACK_API_KEY` `FALLBACK_API_KEYS` | optional | A third, last-resort text provider, used only when Groq and Gemini both fail. Any OpenAI-compatible API; by default OpenRouter (free models: about 50 requests a day). `FALLBACK_BASE_URL` (https), `MODEL_FALLBACK` (`openrouter/free`), `FALLBACK_LABEL`, `FALLBACK_MAX_TOKENS` (1500) and `FALLBACK_TIMEOUT_SECONDS` (45) tune it. |
 | `GROQ_API_KEYS` `GEMINI_API_KEYS` `TAVILY_API_KEYS` | optional | Extra keys, comma-separated, merged with the singular variables above (spaces and empty items are ignored, duplicates removed). With two or more keys per provider, requests rotate round-robin. |
 | `KEY_MAX_ATTEMPTS` `KEY_RETRY_BUDGET_SECONDS` | optional | Rotation bounds: keys tried per request (default 3) and the time after which no further key is tried (default 90 s) |
 | `KEY_COOLDOWN_RATE_LIMIT` `KEY_COOLDOWN_RATE_LIMIT_MAX` `KEY_COOLDOWN_TRANSIENT` `KEY_COOLDOWN_AUTH` | optional | Seconds a key is skipped after: a 429 without `Retry-After` (60), the cap for `Retry-After` (300), a timeout, connection error or 5xx (15), a 401/403 (3600) |

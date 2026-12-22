@@ -70,3 +70,6 @@ services:
         sync: false
       - key: SUPABASE_KEY
         sync: false
+      # Optional: third, last-resort text provider (OpenRouter by default; used only when Groq and Gemini both fail).
+      - key: FALLBACK_API_KEY
+        sync: false
