@@ -6,6 +6,9 @@
 /remind 18:30 جلسه                 today at 18:30 (tomorrow if that time has passed)
 /remind فردا 9:00 تحویل تمرین       tomorrow at 09:00
 /remind 1405/10/05 18:30 تولد       a Jalali date (a year below 1700); 2026-12-26 18:30 works too
+/remind هر روز 8:00 قرص             every day at 08:00 (repeating)
+/remind هر شنبه 9:00 جلسه          every Saturday at 09:00
+/remind هر 2 ساعت آب               every 2 hours, counted from now
 /reminders                          your waiting reminders
 /remind_del 12                      delete one (or: /remind_del all)
 ```
@@ -28,6 +31,7 @@ create table public.reminders (
   chat_id    bigint      not null,
   due_at     timestamptz not null,
   text       text        not null,
+  repeat_rule text,
   created_at timestamptz not null default now()
 );
 alter table public.reminders enable row level security;
@@ -47,6 +51,26 @@ A free Supabase project is paused after a week with too little database activity
 `REMINDER_KEEPALIVE_HOURS` (12) hours to prevent that, as long as the bot itself is awake (the cron-job.org ping does that).
 A paused project can be resumed from the Supabase dashboard; nothing is lost.
 
+## Repeating reminders
+
+`/remind هر روز 8:00 قرص` (also `every day 8:00 pill`), `هر شنبه 9:00` (any weekday, Persian or English names), `هر هفته 9:00`
+(the weekday of today), `هر 2 ساعت`, `هر 3 روز`, `هر ساعت`. Each delivery carries the repeat rule and the id to stop it with
+`/remind_del <id>`; `/reminders` marks them with 🔁.
+
+- Clock rules (every day / weekday at a time) follow `REMINDER_TZ`. Interval rules count from the first moment in whole steps, so a late
+  delivery does not shift the schedule.
+- After a long outage a repeating reminder is delivered **once**, late, and then moves to its next occurrence; the missed ones are not replayed.
+- Limits: at most `REMINDER_MAX_REPEATING` (5) repeating reminders per chat (`0` turns them off) and no interval shorter than
+  `REMINDER_MIN_REPEAT_MINUTES` (15).
+- Not supported: monthly rules and several weekdays in one rule (make two reminders).
+
+**If you created the table before this version**, add the column once in the SQL Editor (one-off reminders keep working without it,
+repeating ones need it):
+
+```sql
+alter table public.reminders add column if not exists repeat_rule text;
+```
+
 ## Behaviour worth knowing
 
 - The waiting reminders are loaded once at start and kept in memory; the database is touched only when you add or delete one, when
@@ -56,4 +80,4 @@ A paused project can be resumed from the Supabase dashboard; nothing is lost.
 - A reminder whose chat refuses the message (the bot was blocked) is retried 5 times and then dropped.
 - Limits: `REMINDER_MAX_PENDING` (20 per chat), `REMINDER_MAX_DAYS` (366 ahead), `REMINDER_MAX_CHARS` (500). `/remind` calls no AI, so
   it does not count against the rate limit.
-- Not supported yet: repeating reminders, snoozing, and weekday names ("next Friday").
+- Not supported yet: snoozing and phrases like "next Friday".

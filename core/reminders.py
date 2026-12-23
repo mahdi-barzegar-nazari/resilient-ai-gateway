@@ -31,6 +31,7 @@ class ReminderService:
         self._pending = {}      # id -> Reminder
         self._sent = set()      # ids delivered whose store delete is still to be retried
         self._attempts = {}     # id -> failed sends
+        self._unsynced = {}     # id -> next due of a repeating reminder whose store update is still to be retried
         self._senders = {}      # platform -> callable(chat_id, text) -> None (raises on failure)
         self._loaded = False
         self._last_ping = None
@@ -81,11 +82,13 @@ class ReminderService:
                 log.error("Reminder loop error: %s", redact_secrets(e))
 
     # ------------------------------------------------------------ user operations
-    def add(self, platform, chat_id, due, text):
-        """Store one reminder (``due`` aware, any zone). Raises ``ToolError`` with a user-safe message."""
+    def add(self, platform, chat_id, due, text, repeat=None):
+        """Store one reminder (``due`` aware, any zone; ``repeat`` a rule). Raises ``ToolError`` with a user-safe message."""
         text = (text or "").strip()
         if not text:
             raise ToolError("متن یادآوری را هم بنویسید.\n\n" + reminder_time.USAGE)
+        if repeat and not reminder_time.valid_rule(repeat):
+            raise ToolError("قاعده‌ی تکرار نامعتبر است.")
         if len(text) > config.REMINDER_MAX_CHARS:
             raise ToolError(f"متن یادآوری بلند است (حداکثر {reminder_time.digits_fa(config.REMINDER_MAX_CHARS)} نویسه).")
         due = due.astimezone(timezone.utc)
@@ -102,8 +105,13 @@ class ReminderService:
                     f"حداکثر {reminder_time.digits_fa(config.REMINDER_MAX_PENDING)} یادآور هم‌زمان ممکن است؛ "
                     "با /reminders ببینید و با /remind_del حذف کنید."
                 )
+            if repeat and sum(1 for r in self._mine(platform, chat_id) if r.repeat) >= config.REMINDER_MAX_REPEATING:
+                raise ToolError(
+                    f"حداکثر {reminder_time.digits_fa(config.REMINDER_MAX_REPEATING)} یادآور تکرارشونده ممکن است؛ "
+                    "با /reminders ببینید و با /remind_del حذف کنید."
+                )
             try:
-                row = self.store.add(platform, chat_id, due, text)
+                row = self.store.add(platform, chat_id, due, text, repeat)
             except StoreError as e:
                 log.warning("Reminder could not be stored: %s", e)
                 raise ToolError(STORE_DOWN_TEXT) from None
@@ -136,6 +144,7 @@ class ReminderService:
                 log.warning("Reminder could not be deleted: %s", e)
                 raise ToolError(STORE_DOWN_TEXT) from None
             del self._pending[reminder_id]
+            self._unsynced.pop(reminder_id, None)
             return True
 
     def remove_all(self, platform, chat_id):
@@ -156,6 +165,7 @@ class ReminderService:
             retry_delete = [rid for rid in self._sent if rid in self._pending]
         for rid in retry_delete:
             self._forget(rid)
+        self._sync_due()
         sent = 0
         for row in due:
             if self._deliver(row, now):
@@ -182,6 +192,9 @@ class ReminderService:
         text = f"⏰ یادآوری: {row.text}"
         if late > LATE_SECONDS:
             text += f"\n(با {reminder_time.format_delta(late)} تأخیر؛ ربات در آن زمان در دسترس نبود)"
+        repeat = row.repeat if row.repeat and reminder_time.valid_rule(row.repeat) else None  # a bad rule makes it a one-off
+        if repeat:
+            text += f"\n🔁 {reminder_time.describe_repeat(repeat)} · توقف: /remind_del {reminder_time.digits_fa(row.id)}"
         try:
             if send is None:
                 raise RuntimeError(f"no sender for platform {row.platform}")
@@ -194,10 +207,43 @@ class ReminderService:
             if give_up:
                 self._forget(row.id, sent=False)
             return False
+        if repeat:
+            self._reschedule(row, now)
+            return True
         with self._lock:
             self._sent.add(row.id)
         self._forget(row.id)
         return True
+
+    def _reschedule(self, row, now):
+        """A repeating reminder was delivered: move it to its next occurrence after now (missed ones are skipped, not replayed)."""
+        tz = reminder_time.get_tz()
+        base = row.due.astimezone(tz)
+        try:
+            nxt = reminder_time.next_occurrence(row.repeat, now.astimezone(tz), base=base).astimezone(timezone.utc)
+        except ValueError:
+            log.warning("Reminder %s has an unusable repeat rule; it is dropped", row.id)
+            self._forget(row.id, sent=False)
+            return
+        with self._lock:
+            self._pending[row.id] = row._replace(due=nxt)
+            self._attempts.pop(row.id, None)
+            self._unsynced[row.id] = nxt
+        self._sync_due()
+
+    def _sync_due(self):
+        """Write the new due times of delivered repeating reminders to the store; whatever fails is retried at the next pass."""
+        with self._lock:
+            todo = list(self._unsynced.items())
+        for rid, nxt in todo:
+            try:
+                self.store.update_due(rid, nxt)
+            except StoreError as e:
+                log.warning("Reminder %s rescheduled in memory only (store update failed): %s", rid, e)
+                return
+            with self._lock:
+                if self._unsynced.get(rid) == nxt:
+                    del self._unsynced[rid]
 
     def _forget(self, reminder_id, sent=True):
         """Remove a delivered (or given-up) reminder from the store and from memory; keep it marked while the store is down."""
@@ -253,14 +299,18 @@ def run_command(platform, chat_id, cmd, arg):
 
 def _set(svc, platform, chat_id, arg):
     now = svc.now().astimezone(reminder_time.get_tz())
-    due, text = reminder_time.parse_when(arg, now)
-    row = svc.add(platform, chat_id, due, text)
+    due, text, rule = reminder_time.parse_request(arg, now)
+    row = svc.add(platform, chat_id, due, text, repeat=rule)
     left = reminder_time.format_delta((row.due - svc.now()).total_seconds())
-    lines = [
-        f"✅ یادآور {reminder_time.digits_fa(row.id)} ثبت شد.",
-        f"🕐 {reminder_time.format_when(_local(row.due))} ({left} دیگر)",
+    lines = [f"✅ یادآور {reminder_time.digits_fa(row.id)} ثبت شد."]
+    if rule:
+        lines.append(f"🔁 {reminder_time.describe_repeat(rule)}")
+    lines += [
+        f"🕐 {'اولین بار: ' if rule else ''}{reminder_time.format_when(_local(row.due))} ({left} دیگر)",
         f"📝 {row.text}",
     ]
+    if rule:
+        lines.append(f"توقف: /remind_del {reminder_time.digits_fa(row.id)}")
     if not svc.persistent:
         lines.append(NOT_PERSISTENT_NOTE)
     return "\n".join(lines)
@@ -271,7 +321,11 @@ def _list(svc, platform, chat_id):
     if not rows:
         return NO_REMINDERS
     lines = [f"⏰ یادآورهای فعال ({reminder_time.digits_fa(len(rows))}):"]
-    lines += [f"{reminder_time.digits_fa(r.id)} · {reminder_time.format_when(_local(r.due))}\n   {_short(r.text)}" for r in rows]
+    lines += [
+        f"{reminder_time.digits_fa(r.id)} · {'🔁 ' + reminder_time.describe_repeat(r.repeat) + ' · بعدی: ' if r.repeat else ''}"
+        f"{reminder_time.format_when(_local(r.due))}\n   {_short(r.text)}"
+        for r in rows
+    ]
     lines.append("حذف: /remind_del شماره")
     return "\n".join(lines)
 

@@ -12,6 +12,7 @@ from typing import NamedTuple
 import requests
 
 import config
+from services import reminder_time
 from utils.security import redact_secrets
 
 log = logging.getLogger(__name__)
@@ -27,6 +28,7 @@ class Reminder(NamedTuple):
     chat_id: int
     due: datetime      # aware, UTC
     text: str
+    repeat: str = None  # a repeat rule (see services/reminder_time.py) or None for a one-off reminder
 
 
 class StoreError(Exception):
@@ -46,11 +48,16 @@ class MemoryStore:
     def ping(self):
         pass
 
-    def add(self, platform, chat_id, due, text):
+    def add(self, platform, chat_id, due, text, repeat=None):
         with self._lock:
-            row = Reminder(next(self._ids), platform, int(chat_id), due, text)
+            row = Reminder(next(self._ids), platform, int(chat_id), due, text, repeat)
             self._rows[row.id] = row
             return row
+
+    def update_due(self, reminder_id, due):
+        with self._lock:
+            if reminder_id in self._rows:
+                self._rows[reminder_id] = self._rows[reminder_id]._replace(due=due)
 
     def delete(self, reminder_id):
         with self._lock:
@@ -85,26 +92,33 @@ class SupabaseStore:
 
     @staticmethod
     def _row(data):
-        return Reminder(int(data["id"]), data["platform"], int(data["chat_id"]), _parse_time(data["due_at"]), data["text"])
+        rule = data.get("repeat_rule")
+        return Reminder(int(data["id"]), data["platform"], int(data["chat_id"]), _parse_time(data["due_at"]), data["text"],
+                        rule if rule and reminder_time.valid_rule(rule) else None)
 
     def load(self):
-        data = self._call("GET", params={"select": "id,platform,chat_id,due_at,text", "order": "due_at.asc", "limit": LOAD_LIMIT}).json()
+        data = self._call("GET", params={"select": "*", "order": "due_at.asc", "limit": LOAD_LIMIT}).json()
         try:
             return [self._row(item) for item in data]
-        except (KeyError, TypeError, ValueError) as e:
+        except (KeyError, TypeError, ValueError, AttributeError) as e:
             raise StoreError(f"Unexpected Supabase answer: {type(e).__name__}") from None
 
-    def add(self, platform, chat_id, due, text):
+    def add(self, platform, chat_id, due, text, repeat=None):
         body = {"platform": platform, "chat_id": int(chat_id), "due_at": due.astimezone(timezone.utc).isoformat(), "text": text}
+        if repeat:  # sent only when set, so a table made before repeating reminders existed keeps working for one-off ones
+            body["repeat_rule"] = repeat
         data = self._call("POST", json=body, prefer="return=representation").json()
         try:
             return self._row(data[0])
-        except (KeyError, IndexError, TypeError, ValueError) as e:
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError) as e:
             raise StoreError(f"Unexpected Supabase answer: {type(e).__name__}") from None
 
     def ping(self):
         """A one-row read: it counts as database activity, which keeps a free Supabase project from being paused."""
         self._call("GET", params={"select": "id", "limit": 1})
+
+    def update_due(self, reminder_id, due):
+        self._call("PATCH", params={"id": f"eq.{int(reminder_id)}"}, json={"due_at": due.astimezone(timezone.utc).isoformat()})
 
     def delete(self, reminder_id):
         self._call("DELETE", params={"id": f"eq.{int(reminder_id)}"})

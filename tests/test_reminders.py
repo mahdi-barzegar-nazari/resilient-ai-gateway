@@ -514,3 +514,237 @@ class RealThreadTests(unittest.TestCase):
         svc.stop()
         self.assertTrue(delivered)
         self.assertEqual(svc.list("tg", 1), [])
+
+
+class RepeatParseTests(unittest.TestCase):
+    def parse(self, arg):
+        with mock.patch.object(rt, "get_tz", return_value=TEHRAN):
+            return rt.parse_request(arg, NOW)
+
+    def test_daily(self):
+        self.assertEqual(self.parse("هر روز 8:00 قرص"), (at(2026, 12, 14, 8, 0), "قرص", "d@08:00"))
+        self.assertEqual(self.parse("هر روز 18:00 x")[0], at(2026, 12, 13, 18, 0))  # still ahead today
+        self.assertEqual(self.parse("every day 8:00 pill"), (at(2026, 12, 14, 8, 0), "pill", "d@08:00"))
+        self.assertEqual(self.parse("هر روز ساعت 8 شب x")[2], "d@20:00")
+        self.assertEqual(self.parse("هر روز ۸:۰۰ x")[2], "d@08:00")
+
+    def test_weekly_on_a_named_day(self):
+        cases = {"هر شنبه 9:00 x": ("w5@09:00", at(2026, 12, 19, 9, 0)), "هر سه‌شنبه 7:30 x": ("w1@07:30", at(2026, 12, 15, 7, 30)),
+                 "هر یکشنبه 20:00 x": ("w6@20:00", at(2026, 12, 13, 20, 0)), "هر یکشنبه 10:00 x": ("w6@10:00", at(2026, 12, 20, 10, 0)),
+                 "هر چهارشنبه 8:00 x": ("w2@08:00", at(2026, 12, 16, 8, 0)), "هر پنجشنبه 8:00 x": ("w3@08:00", at(2026, 12, 17, 8, 0)),
+                 "هر جمعه 8:00 x": ("w4@08:00", at(2026, 12, 18, 8, 0)), "هر دوشنبه 8:00 x": ("w0@08:00", at(2026, 12, 14, 8, 0)),
+                 "every sat 9:00 x": ("w5@09:00", at(2026, 12, 19, 9, 0)), "every Monday 9:00 x": ("w0@09:00", at(2026, 12, 14, 9, 0))}
+        for arg, (rule, due) in cases.items():
+            with self.subTest(arg=arg):
+                parsed_due, text, parsed_rule = self.parse(arg)
+                self.assertEqual((parsed_rule, parsed_due, text), (rule, due, "x"))
+
+    def test_every_week_means_today_s_weekday(self):
+        due, text, rule = self.parse("هر هفته 9:00 x")
+        self.assertEqual((rule, due), ("w6@09:00", at(2026, 12, 20, 9, 0)))
+
+    def test_intervals(self):
+        cases = {"هر 2 ساعت آب": (120, "آب"), "هر ساعت x": (60, "x"), "every 30 minutes x": (30, "x"), "هر 15 دقیقه x": (15, "x"),
+                 "هر روز x": (1440, "x"), "every 3 days x": (4320, "x"), "هر هفته x": (10080, "x"), "هر 1.5 ساعت x": (90, "x")}
+        for arg, (minutes, text) in cases.items():
+            with self.subTest(arg=arg):
+                due, parsed_text, rule = self.parse(arg)
+                self.assertEqual((due, parsed_text, rule), (NOW + dt.timedelta(minutes=minutes), text, f"i@{minutes}"))
+
+    def test_one_off_requests_pass_through(self):
+        self.assertEqual(self.parse("30m x"), (NOW + dt.timedelta(minutes=30), "x", None))
+        self.assertEqual(self.parse("فردا 9:00 x")[2], None)
+
+    def test_bad_repeats(self):
+        for arg in ("هر 5 دقیقه x", "هر ماه x", "هر شنبه x", "هر چیزی x", "هر 2.5 دقیقه x", "هر شب 9:00 x", "هر", "هر روز 25:00 x"):
+            with self.subTest(arg=arg), self.assertRaises(rt.WhenError):
+                self.parse(arg)
+
+    def test_the_minimum_interval_is_configurable(self):
+        with mock.patch.object(config, "REMINDER_MIN_REPEAT_MINUTES", 5):
+            self.assertEqual(self.parse("هر 5 دقیقه x")[2], "i@5")
+
+
+class RepeatRuleTests(unittest.TestCase):
+    def test_descriptions(self):
+        cases = {"d@08:00": "هر روز ساعت ۰۸:۰۰", "w5@09:00": "هر شنبه ساعت ۰۹:۰۰", "w0@07:30": "هر دوشنبه ساعت ۰۷:۳۰",
+                 "i@120": "هر ۲ ساعت", "i@60": "هر ساعت", "i@45": "هر ۴۵ دقیقه", "i@1440": "هر روز", "i@4320": "هر ۳ روز",
+                 "i@10080": "هر هفته"}
+        for rule, text in cases.items():
+            with self.subTest(rule=rule):
+                self.assertEqual(rt.describe_repeat(rule), text)
+
+    def test_next_daily_and_weekly(self):
+        self.assertEqual(rt.next_occurrence("d@08:00", at(2026, 12, 13, 7, 0)), at(2026, 12, 13, 8, 0))
+        self.assertEqual(rt.next_occurrence("d@08:00", at(2026, 12, 13, 8, 0)), at(2026, 12, 14, 8, 0))  # strictly after
+        self.assertEqual(rt.next_occurrence("w5@09:00", at(2026, 12, 19, 9, 0)), at(2026, 12, 26, 9, 0))
+        self.assertEqual(rt.next_occurrence("w5@09:00", at(2026, 12, 20, 9, 0)), at(2026, 12, 26, 9, 0))
+
+    def test_the_interval_stays_on_its_grid(self):
+        base = at(2026, 12, 13, 10, 0)
+        self.assertEqual(rt.next_occurrence("i@120", base + dt.timedelta(minutes=5), base=base), base + dt.timedelta(hours=2))
+        self.assertEqual(rt.next_occurrence("i@120", base + dt.timedelta(hours=5), base=base), base + dt.timedelta(hours=6))
+        self.assertEqual(rt.next_occurrence("i@120", base + dt.timedelta(hours=4), base=base), base + dt.timedelta(hours=6))
+        self.assertEqual(rt.next_occurrence("i@120", base), base + dt.timedelta(hours=2))
+
+    def test_rule_validation(self):
+        for good in ("d@08:00", "w6@23:59", "i@15"):
+            self.assertTrue(rt.valid_rule(good), good)
+        for bad in ("", "x", "d@", "d@25:00", "w9@08:00", "i@abc", "d@08"):
+            self.assertFalse(rt.valid_rule(bad), bad)
+
+
+class RepeatServiceTests(ServiceTestCase):
+    def add_daily(self, text="قرص", chat=1):
+        return self.svc.add("tg", chat, at(2026, 12, 14, 8, 0), text, repeat="d@08:00")
+
+    def test_a_repeating_reminder_is_rescheduled_not_deleted(self):
+        row = self.add_daily()
+        self.clock.advance(17 * 3600)  # 2026-12-14 08:16 Tehran
+        self.assertEqual(self.svc.tick(), 1)
+        self.assertEqual(len(self.sent), 1)
+        text = self.sent[0][1]
+        self.assertIn("🔁 هر روز ساعت ۰۸:۰۰", text)
+        self.assertIn(f"/remind_del {rt.digits_fa(row.id)}", text)
+        waiting = self.svc.list("tg", 1)
+        self.assertEqual([r.id for r in waiting], [row.id])
+        self.assertEqual(waiting[0].due, at(2026, 12, 15, 8, 0))
+        self.assertEqual(self.store.load()[0].due, at(2026, 12, 15, 8, 0).astimezone(dt.timezone.utc))
+        self.assertEqual(self.svc.tick(), 0)  # not again until tomorrow
+        self.clock.advance(24 * 3600)
+        self.assertEqual(self.svc.tick(), 1)
+
+    def test_a_long_outage_delivers_once_and_skips_the_missed_days(self):
+        self.add_daily()
+        self.clock.advance(4 * 86400)
+        self.assertEqual(self.svc.tick(), 1)
+        self.assertEqual(self.svc.tick(), 0)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("تأخیر", self.sent[0][1])
+        self.assertEqual(self.svc.list("tg", 1)[0].due, at(2026, 12, 18, 8, 0))
+
+    def test_interval_reminders_keep_their_grid_after_a_late_delivery(self):
+        self.svc.add("tg", 1, NOW + dt.timedelta(hours=2), "آب", repeat="i@120")
+        self.clock.advance(2 * 3600 + 5 * 60)
+        self.svc.tick()
+        self.assertEqual(self.svc.list("tg", 1)[0].due, (NOW + dt.timedelta(hours=4)).astimezone(dt.timezone.utc))
+
+    def test_the_new_time_survives_a_restart(self):
+        self.add_daily()
+        self.clock.advance(17 * 3600)
+        self.svc.tick()
+        fresh = ReminderService(self.store, self.clock)
+        fresh.register_sender("tg", lambda chat, text: self.sent.append((chat, text)))
+        self.assertEqual(fresh.tick(), 0)
+        self.assertEqual(fresh.list("tg", 1)[0].repeat, "d@08:00")
+        self.clock.advance(24 * 3600)
+        self.assertEqual(fresh.tick(), 1)
+
+    def test_a_failing_store_update_is_retried_and_does_not_resend(self):
+        self.add_daily()
+        self.clock.advance(17 * 3600)
+        with mock.patch.object(self.store, "update_due", side_effect=StoreError("down")):
+            self.assertEqual(self.svc.tick(), 1)
+            self.assertEqual(self.svc.tick(), 0)
+        self.assertEqual(len(self.sent), 1)
+        self.svc.tick()  # the store is back
+        self.assertEqual(self.store.load()[0].due, at(2026, 12, 15, 8, 0).astimezone(dt.timezone.utc))
+        self.assertEqual(self.svc._unsynced, {})
+
+    def test_deleting_stops_it_for_good(self):
+        row = self.add_daily()
+        self.clock.advance(17 * 3600)
+        self.svc.tick()
+        self.assertTrue(self.svc.remove("tg", 1, row.id))
+        self.clock.advance(48 * 3600)
+        self.assertEqual(self.svc.tick(), 0)
+        self.assertEqual(self.store.load(), [])
+
+    def test_a_chat_that_refuses_the_message_loses_the_repeating_reminder(self):
+        self.add_daily()
+        self.svc.register_sender("tg", mock.Mock(side_effect=RuntimeError("blocked")))
+        self.clock.advance(17 * 3600)
+        for _ in range(reminders.MAX_SEND_ATTEMPTS):
+            self.svc.tick()
+        self.assertEqual(self.svc.list("tg", 1), [])
+        self.assertEqual(self.store.load(), [])
+
+    def test_a_broken_rule_never_loops(self):
+        with self.assertRaises(ToolError):
+            self.svc.add("tg", 1, NOW + dt.timedelta(minutes=1), "x", repeat="zzz")
+        self.store.add("tg", 1, (NOW + dt.timedelta(minutes=1)).astimezone(dt.timezone.utc), "x", "zzz")  # e.g. a row edited by hand
+        fresh = ReminderService(self.store, self.clock)
+        fresh.register_sender("tg", lambda chat, text: self.sent.append((chat, text)))
+        self.clock.advance(120)
+        self.assertEqual(fresh.tick(), 1)
+        self.assertNotIn("🔁", self.sent[0][1])
+        self.assertEqual(fresh.list("tg", 1), [])  # delivered once, then gone like any one-off
+
+    def test_the_cap_on_repeating_reminders(self):
+        with mock.patch.object(config, "REMINDER_MAX_REPEATING", 2):
+            self.add_daily()
+            self.add_daily()
+            with self.assertRaises(ToolError):
+                self.add_daily()
+            self.add(10)  # one-off reminders are not affected
+            self.add_daily(chat=2)  # the cap is per chat
+
+    def test_zero_turns_repeating_reminders_off(self):
+        with mock.patch.object(config, "REMINDER_MAX_REPEATING", 0), self.assertRaises(ToolError):
+            self.add_daily()
+
+
+class RepeatCommandTests(ServiceTestCase):
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(reminders, "service", self.svc)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_confirmation_and_listing(self):
+        out = run_command("tg", 1, "remind", "هر روز 8:00 قرص")
+        self.assertIn("🔁 هر روز ساعت ۰۸:۰۰", out)
+        self.assertIn("اولین بار:", out)
+        self.assertIn("📝 قرص", out)
+        self.assertIn("توقف: /remind_del ۱", out)
+        run_command("tg", 1, "remind", "30m یک‌بار")
+        listing = run_command("tg", 1, "reminders", "")
+        self.assertIn("🔁 هر روز ساعت ۰۸:۰۰ · بعدی:", listing)
+        self.assertEqual(listing.count("🔁"), 1)
+
+    def test_errors_are_replies(self):
+        self.assertIn("کمترین فاصله", run_command("tg", 1, "remind", "هر 5 دقیقه x"))
+        self.assertIn("ساعت را هم", run_command("tg", 1, "remind", "هر شنبه x"))
+        self.assertIn("تکرار را نفهمیدم", run_command("tg", 1, "remind", "هر ماه x"))
+
+    def test_the_usage_mentions_repeating(self):
+        self.assertIn("هر روز", run_command("tg", 1, "remind", ""))
+
+
+class RepeatStoreTests(unittest.TestCase):
+    def store(self, *answers):
+        self.http = FakeHttp(*answers)
+        return SupabaseStore("https://p.supabase.co", "k", session=self.http)
+
+    def test_the_rule_is_sent_only_when_there_is_one(self):
+        self.store(reply([ROW], status=201)).add("tg", 1, at(2026, 12, 14, 11, 30), "x")
+        self.assertNotIn("repeat_rule", self.http.calls[0][2]["json"])
+        self.store(reply([dict(ROW, repeat_rule="d@08:00")], status=201)).add("tg", 1, at(2026, 12, 14, 11, 30), "x", "d@08:00")
+        self.assertEqual(self.http.calls[0][2]["json"]["repeat_rule"], "d@08:00")
+
+    def test_load_reads_the_rule_and_ignores_a_broken_one(self):
+        rows = self.store(reply([dict(ROW, repeat_rule="w5@09:00"), dict(ROW, id=8, repeat_rule="junk"), ROW])).load()
+        self.assertEqual([r.repeat for r in rows], ["w5@09:00", None, None])
+        self.assertEqual(self.http.calls[0][2]["params"]["select"], "*")
+
+    def test_update_due_patches_one_row(self):
+        self.store(reply(status=204)).update_due(7, at(2026, 12, 15, 8, 0))
+        method, _, kwargs = self.http.calls[0]
+        self.assertEqual((method, kwargs["params"], kwargs["json"]), ("PATCH", {"id": "eq.7"}, {"due_at": "2026-12-15T04:30:00+00:00"}))
+
+    def test_the_memory_store_updates_a_due_time(self):
+        store = MemoryStore()
+        row = store.add("tg", 1, at(2026, 12, 14, 8, 0), "x", "d@08:00")
+        store.update_due(row.id, at(2026, 12, 15, 8, 0))
+        self.assertEqual(store.load()[0].due, at(2026, 12, 15, 8, 0))
+        store.update_due(999, at(2026, 12, 15, 8, 0))  # unknown ids are ignored

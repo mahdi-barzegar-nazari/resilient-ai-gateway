@@ -21,6 +21,7 @@ USAGE = (
     "/remind 18:30 جلسه\n"
     "/remind فردا 9:00 تحویل تمرین\n"
     "/remind 1405/10/05 18:30 تولد مامان\n"
+    "تکرارشونده: /remind هر روز 8:00 قرص، /remind هر شنبه 9:00 جلسه، /remind هر 2 ساعت آب\n"
     "واحدها: m (دقیقه)، h (ساعت)، d (روز)، w (هفته) یا فارسی. ساعت به وقت تهران است."
 )
 
@@ -146,6 +147,30 @@ def _parse_relative(s):
     return total, rest.strip()
 
 
+def _read_clock(rest):
+    """``(hour, minute, rest)`` for a clock time at the start of ``rest`` ("18:30", "ساعت 8 شب", "at 7 am"), else ``None``.
+
+    A bare number is not a time: it needs a colon, "ساعت"/"at" or a period word. ``WhenError`` for an impossible time.
+    """
+    c = _CLOCK.match(rest)
+    if not c or not (c.group(1) or c.group(3) or c.group(4)):
+        return None
+    hour, minute = int(c.group(2)), int(c.group(3) or 0)
+    period = (c.group(4) or "").lower()
+    if period:
+        if hour > 12 or hour == 0 and not period.startswith(("am", "صبح")):
+            raise WhenError("ساعت نامعتبر است.")
+        if period.startswith(_PM_WORDS):
+            hour = 0 if (hour == 12 and period.startswith("شب")) else (hour + 12 if hour < 12 else hour)
+        elif period.startswith("ظهر"):
+            hour = 12 if hour in (12, 0) else (hour + 12 if hour < 6 else hour)
+        elif hour == 12:  # صبح / am
+            hour = 0
+    if hour > 23 or minute > 59:
+        raise WhenError("ساعت نامعتبر است.")
+    return hour, minute, rest[c.end():].strip()
+
+
 def _parse_absolute(s, now):
     """``(datetime, rest)`` for "18:30", "فردا 9:00", "ساعت 8 شب", "1405/10/05 18:30"; ``None`` when it is not a clock time."""
     rest = s
@@ -164,23 +189,10 @@ def _parse_absolute(s, now):
             word = re.sub(r"\s+", " ", m.group(1).lower())
             offset_days = _DAY_WORDS.get(word, 2 if word.startswith("پس") else 0)
             rest, explicit = rest[m.end():], True
-    c = _CLOCK.match(rest)
-    if not c or not (c.group(1) or c.group(3) or c.group(4)):
+    clock = _read_clock(rest)
+    if clock is None:
         return None  # "3 apples": a bare number is not a time
-    hour, minute = int(c.group(2)), int(c.group(3) or 0)
-    period = (c.group(4) or "").lower()
-    if period:
-        if hour > 12 or hour == 0 and not period.startswith(("am", "صبح")):
-            raise WhenError("ساعت نامعتبر است.")
-        if period.startswith(_PM_WORDS):
-            hour = 0 if (hour == 12 and period.startswith("شب")) else (hour + 12 if hour < 12 else hour)
-        elif period.startswith("ظهر"):
-            hour = 12 if hour in (12, 0) else (hour + 12 if hour < 6 else hour)
-        elif hour == 12:  # صبح / am
-            hour = 0
-    if hour > 23 or minute > 59:
-        raise WhenError("ساعت نامعتبر است.")
-    rest = rest[c.end():].strip()
+    hour, minute, rest = clock
     if date is None:
         date = now.date() + timedelta(days=offset_days)
     due = datetime(date.year, date.month, date.day, hour, minute, tzinfo=now.tzinfo)
@@ -235,3 +247,125 @@ def format_delta(seconds):
     hours, minutes = divmod(minutes, 60)
     parts = [f"{n} {name}" for n, name in ((days, "روز"), (hours, "ساعت"), (minutes, "دقیقه")) if n]
     return digits_fa(" و ".join(parts))
+
+
+# ---------------------------------------------------------------- repeating reminders
+# A rule is a short string kept next to the reminder:  "d@08:00" every day at 08:00 local time,  "w5@09:00" every week on
+# weekday 5 (datetime.weekday(): Monday = 0, so 5 = Saturday) at 09:00,  "i@120" every 120 minutes from the previous due time.
+_EVERY = re.compile(r"^\s*(?:هر|every|each)(?![^\W\d_])\s*", re.I)
+_WEEKDAY_WORDS = (
+    (r"سه\s*شنبه|tue(?:sday)?s?", 1), (r"چهار\s*شنبه|wed(?:nesday)?s?", 2), (r"پنج\s*شنبه|thu(?:rsday)?s?", 3),
+    (r"یک\s*شنبه|sun(?:day)?s?", 6), (r"دو\s*شنبه|mon(?:day)?s?", 0), (r"جمعه|fri(?:day)?s?", 4), (r"شنبه|sat(?:urday)?s?", 5),
+)
+_WEEKDAY_RE = re.compile(r"^\s*(?:" + "|".join(f"({pattern})" for pattern, _ in _WEEKDAY_WORDS) + r")(?![^\W\d_])", re.I)
+_PERIOD_WORD = re.compile(rf"^\s*({_UNIT_ALTERNATIVES}|daily|weekly|hourly)(?![^\W\d_])", re.I)
+_PERIOD_SECONDS = {**_UNITS, "daily": 86400, "weekly": 604800, "hourly": 3600}
+
+
+def describe_repeat(rule):
+    """"هر روز ساعت ۰۸:۰۰", "هر شنبه ساعت ۰۹:۰۰", "هر ۲ ساعت": the rule in words."""
+    kind, _, value = rule.partition("@")
+    if kind == "d":
+        return digits_fa(f"هر روز ساعت {value}")
+    if kind.startswith("w"):
+        return digits_fa(f"هر {WEEKDAYS[int(kind[1:])]} ساعت {value}")
+    minutes = int(value)
+    if minutes % 10080 == 0:
+        return digits_fa("هر هفته" if minutes == 10080 else f"هر {minutes // 10080} هفته")
+    if minutes % 1440 == 0:
+        return digits_fa("هر روز" if minutes == 1440 else f"هر {minutes // 1440} روز")
+    if minutes % 60 == 0:
+        return digits_fa("هر ساعت" if minutes == 60 else f"هر {minutes // 60} ساعت")
+    return digits_fa(f"هر {minutes} دقیقه")
+
+
+def repeat_interval_minutes(rule):
+    """The interval of an ``i@`` rule in minutes, else ``None`` (clock-based rules have no fixed length)."""
+    kind, _, value = rule.partition("@")
+    return int(value) if kind == "i" else None
+
+
+def next_occurrence(rule, after, base=None):
+    """The first moment strictly after ``after`` that ``rule`` names. ``after`` is aware; its zone is the zone of the clock rules.
+
+    An interval rule counts from ``base`` (the previous due time, default ``after``) in whole steps, so a late delivery does not
+    shift the schedule and a long outage does not produce a burst of missed reminders.
+    """
+    kind, _, value = rule.partition("@")
+    if kind == "i":
+        step = timedelta(minutes=int(value))
+        base = base or after
+        return base + step * (int((after - base) / step) + 1)
+    hour, minute = (int(part) for part in value.split(":"))
+    day = after.date()
+    for _ in range(8):
+        candidate = datetime(day.year, day.month, day.day, hour, minute, tzinfo=after.tzinfo)
+        if candidate > after and (kind == "d" or candidate.weekday() == int(kind[1:])):
+            return candidate
+        day += timedelta(days=1)
+    raise ValueError(f"bad repeat rule {rule!r}")
+
+
+def valid_rule(rule):
+    """True for a well-formed rule string (what the store may hand back)."""
+    try:
+        next_occurrence(rule, datetime(2026, 1, 1, tzinfo=timezone.utc))
+        return True
+    except (ValueError, TypeError, IndexError):
+        return False
+
+
+def _repeat_clock(rest, kind):
+    """The clock part of "هر روز 8:00" / "هر شنبه 9:00": the rule string and the rest of the text."""
+    clock = _read_clock(rest)
+    if clock is None:
+        raise WhenError("ساعت را هم بنویسید؛ مثلاً: /remind هر روز 8:00 قرص")
+    hour, minute, rest = clock
+    return f"{kind}@{hour:02d}:{minute:02d}", rest
+
+
+def parse_request(arg, now):
+    """``(due, text, rule)``: like ``parse_when``, plus repeating requests ("هر روز 8:00 قرص", "هر 2 ساعت آب", "every sat 9:00 x").
+
+    ``rule`` is ``None`` for a one-off reminder. For a repeating one ``due`` is its first occurrence. ``WhenError`` otherwise.
+    """
+    s = normalize(arg)
+    every = _EVERY.match(s)
+    if not every:
+        due, text = parse_when(arg, now)
+        return due, text, None
+    rest = s[every.end():]
+    minimum = max(1, int(config.REMINDER_MIN_REPEAT_MINUTES))
+
+    def interval(minutes, text):
+        if minutes < minimum:
+            raise WhenError(f"کمترین فاصله‌ی تکرار {digits_fa(minimum)} دقیقه است.")
+        if minutes != int(minutes):
+            raise WhenError("فاصله‌ی تکرار باید عدد صحیح دقیقه باشد.")
+        minutes = int(minutes)
+        return now + timedelta(minutes=minutes), text.strip(), f"i@{minutes}"
+
+    # "هر 2 ساعت آب"
+    m = _REL_PAIR.match(rest)
+    if m:
+        return interval(float(m.group(1)) * _UNITS[m.group(2).lower()] / 60, rest[m.end():])
+    # "هر شنبه 9:00 جلسه"
+    w = _WEEKDAY_RE.match(rest)
+    if w:
+        weekday = next(day for (_, day), group in zip(_WEEKDAY_WORDS, w.groups(), strict=True) if group)
+        rule, text = _repeat_clock(rest[w.end():], f"w{weekday}")
+        return next_occurrence(rule, now), text, rule
+    # "هر روز 8:00 قرص", "هر هفته 9:00 x", "هر ساعت آب", "every day"
+    p = _PERIOD_WORD.match(rest)
+    if p:
+        seconds = _PERIOD_SECONDS[p.group(1).lower()]
+        after = rest[p.end():]
+        has_clock = _read_clock(after) is not None
+        if seconds == 86400 and has_clock:
+            rule, text = _repeat_clock(after, "d")
+            return next_occurrence(rule, now), text, rule
+        if seconds == 604800 and has_clock:
+            rule, text = _repeat_clock(after, f"w{now.weekday()}")
+            return next_occurrence(rule, now), text, rule
+        return interval(seconds / 60, after)
+    raise WhenError("تکرار را نفهمیدم.\n\n" + USAGE)
