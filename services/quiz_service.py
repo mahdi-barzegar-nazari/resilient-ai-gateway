@@ -103,7 +103,7 @@ def start_quiz(session, topic_arg, answer_hint):
         except Exception as e:
             return f"خطا در ساخت سؤال: {short_err(e)}", None
     if quiz is None:
-        return "نتوانستم سؤال معتبر بسازم؛ دوباره /quiz را بفرستید.", None
+        return "نتوانستم سؤال معتبر بسازم؛ دوباره این دستور را بفرستید:\n/quiz", None
 
     stats["seq"] += 1
     quiz["id"] = stats["seq"]
@@ -144,6 +144,6 @@ def quiz_summary(session):
         session.quiz = None
     stats, session.quiz_stats = session.quiz_stats, None
     if not stats or not stats["total"]:
-        return "آزمونی در جریان نبود. برای شروع /quiz را بفرستید."
+        return "آزمونی در جریان نبود. برای شروع این دستور را بفرستید:\n/quiz"
     percent = round(100 * stats["correct"] / stats["total"])
     return f"🏁 آزمون پایان یافت.\n📊 امتیاز نهایی: {stats['correct']} از {stats['total']} ({percent}٪)"

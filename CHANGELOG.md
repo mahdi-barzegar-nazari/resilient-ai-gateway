@@ -7,6 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 First public release.
 
+### Fixed
+
+- Commands inside Persian text no longer scramble. A hint such as `آمار از شروع: /admin stats` used to mix right-to-left and left-to-right text on one line; now the description ends with a colon and the command sits alone on the next line (admin panel, reminder, translation, wiki/arXiv/debug/read usage texts). On Telegram the command is a copyable `<code>` span (a tap copies it instead of sending it); on Bale, which is sent as plain text, it is the same line without the backticks. Reminder deliveries show the stop command the same way. The `/help` text and both welcome texts are now built from one table (`bot/messages.py`), with every command on its own line, and the short hints (`/quiz`, `/say`) follow the same rule.
+
 ### Added
 
 - Repeating reminders: `/remind هر روز 8:00 قرص`, `/remind هر شنبه 9:00 جلسه` (any weekday, Persian or English), `/remind هر هفته 9:00 x`, `/remind هر 2 ساعت آب`, `/remind every 3 days x`. After each delivery the reminder moves to its next occurrence instead of being deleted (the new time is written to Supabase; a failed write is retried and never causes a second delivery). Clock rules follow `REMINDER_TZ`; interval rules keep their grid; after an outage one late delivery is made and missed occurrences are skipped. `/reminders` marks them with 🔁, each delivery names the rule and the `/remind_del` id that stops it. Limits: `REMINDER_MAX_REPEATING` (5 per chat, `0` = off), `REMINDER_MIN_REPEAT_MINUTES` (15). A table created for the first reminders release needs `alter table public.reminders add column if not exists repeat_rule text;` (see `docs/reminders.md`); one-off reminders work without it.

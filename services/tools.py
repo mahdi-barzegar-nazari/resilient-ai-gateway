@@ -76,8 +76,10 @@ def tool_translate(arg, model_name=None):
     if not text:
         raise ToolError(
             "متنی که می‌خواهید ترجمه شود را بعد از دستور بفرستید.\n"
-            "• /tr متن : فارسی به انگلیسی و بقیه‌ی زبان‌ها به فارسی (خودکار)\n"
-            "• /tr de متن : ترجمه به زبان دلخواه (en, fa, ar, tr, de, fr, es, it, ru, zh, ja, ko ...)"
+            "فارسی به انگلیسی و بقیه‌ی زبان‌ها به فارسی (خودکار):\n"
+            "`/tr متن`\n"
+            "ترجمه به زبان دلخواه (en, fa, ar, tr, de, fr, es, it, ru, zh, ja, ko ...):\n"
+            "`/tr de متن`"
         )
     if len(text) > config.TRANSLATE_MAX_CHARS:
         raise ToolError(f"متن بیش از {config.TRANSLATE_MAX_CHARS} نویسه است؛ آن را در چند بخش بفرستید.")
@@ -100,7 +102,7 @@ def split_command(text):
 
 def tool_debug(arg, model_name=None):
     if not arg:
-        raise ToolError("متن خطا یا کد معیوب را بعد از دستور بفرستید.\nمثال: /debug TypeError: 'NoneType' object is not subscriptable")
+        raise ToolError("متن خطا یا کد معیوب را بعد از دستور بفرستید.\nمثال:\n`/debug TypeError: 'NoneType' object is not subscriptable`")
     text, note = process_ai_query(
         arg, model_name=model_name or config.MODEL_FAST, is_long=True, use_web=False, task_prompt=DEBUG_SYSTEM_PROMPT
     )

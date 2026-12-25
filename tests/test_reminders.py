@@ -12,7 +12,7 @@ from core.errors import ToolError
 from core.reminders import ReminderService, run_command
 from services import reminder_store, reminder_time as rt
 from services.reminder_store import MemoryStore, StoreError, SupabaseStore, make_store
-from tests.helpers import FakeClock, tg_message
+from tests.helpers import FakeClock, make_api_error, tg_message
 from tests.test_bale_handler import BaleTestCase
 from tests.test_telegram_handler import TelegramTestCase
 
@@ -407,7 +407,7 @@ class TelegramReminderTests(TelegramTestCase):
     def test_chats_do_not_see_each_other(self):
         self.app.on_reminder(tg_message(chat=1, text="/remind 30m a"))
         self.app.on_reminder(tg_message(chat=2, text="/reminders"))
-        self.assertEqual(self.replies()[-1], reminders.NO_REMINDERS)
+        self.assertEqual(self.replies()[-1], "یادآور فعالی ندارید. برای ساختن:\n<code>/remind 30m متن</code>")
 
     def test_the_allow_list_applies(self):
         with mock.patch.object(config, "ALLOWED_USERS", [999]):
@@ -415,12 +415,25 @@ class TelegramReminderTests(TelegramTestCase):
         self.assertEqual(self.svc.list("tg", 1), [])
         self.assertEqual(self.replies(), [])
 
-    def test_the_delivery_hook_sends_plain_text_and_lets_errors_through(self):
-        self.app.send_reminder(5, "⏰ یادآوری: <b>x</b>")
-        self.assertEqual(self.rec.of("send_message")[0][1], (5, "⏰ یادآوری: <b>x</b>"))
-        self.assertNotIn("parse_mode", self.rec.of("send_message")[0][2])
+    def test_the_delivery_hook_sends_a_copyable_stop_command_and_lets_errors_through(self):
+        self.app.send_reminder(5, "⏰ یادآوری: <b>x</b>\nتوقف:\n`/remind_del ۱`")
+        sent = self.rec.of("send_message")[0]
+        self.assertEqual(sent[1], (5, "⏰ یادآوری: &lt;b&gt;x&lt;/b&gt;\nتوقف:\n<code>/remind_del ۱</code>"))
+        self.assertEqual(sent[2]["parse_mode"], "HTML")
         with mock.patch.object(self.app.bot, "send_message", side_effect=RuntimeError("blocked")), self.assertRaises(RuntimeError):
             self.app.send_reminder(5, "x")
+
+    def test_the_delivery_hook_falls_back_to_plain_text_when_html_is_refused(self):
+        calls = []
+
+        def send(chat_id, text, **kwargs):
+            calls.append((text, kwargs))
+            if kwargs.get("parse_mode"):
+                raise make_api_error()
+
+        with mock.patch.object(self.app.bot, "send_message", side_effect=send):
+            self.app.send_reminder(5, "تست\n`/remind_del ۱`")
+        self.assertEqual(calls[-1], ("تست\n/remind_del ۱", {}))
 
     def test_it_is_registered(self):
         handlers = getattr(self.app.bot, "message_handlers", None)
@@ -446,12 +459,20 @@ class BaleReminderTests(BaleTestCase):
         self.assertIn("تست", self.texts()[1])
         self.assertEqual(len(self.svc.list("bale", 60)), 1)
 
+    def test_bale_shows_commands_on_their_own_line_without_backticks(self):
+        from tests.test_bale_handler import message
+        self.app.handle_message(message(text="/reminders"))
+        self.assertEqual(self.texts()[0], "یادآور فعالی ندارید. برای ساختن:\n/remind 30m متن")
+
     def test_the_delivery_hook_raises_on_failure(self):
         ok = SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"ok": True})
         with mock.patch("bot.bale_handler.requests.post", return_value=ok) as post:
             self.app.send_reminder(60, "x")
         self.assertTrue(post.call_args.args[0].endswith("/sendMessage"))
         self.assertEqual(post.call_args.kwargs["json"], {"chat_id": 60, "text": "x"})
+        with mock.patch("bot.bale_handler.requests.post", return_value=ok) as post:
+            self.app.send_reminder(60, "توقف:\n`/remind_del ۱`")
+        self.assertEqual(post.call_args.kwargs["json"]["text"], "توقف:\n/remind_del ۱")
         refused = SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"ok": False})
         with mock.patch("bot.bale_handler.requests.post", return_value=refused), self.assertRaises(RuntimeError):
             self.app.send_reminder(60, "x")
@@ -706,7 +727,7 @@ class RepeatCommandTests(ServiceTestCase):
         self.assertIn("🔁 هر روز ساعت ۰۸:۰۰", out)
         self.assertIn("اولین بار:", out)
         self.assertIn("📝 قرص", out)
-        self.assertIn("توقف: /remind_del ۱", out)
+        self.assertIn("توقف:\n`/remind_del ۱`", out)
         run_command("tg", 1, "remind", "30m یک‌بار")
         listing = run_command("tg", 1, "reminders", "")
         self.assertIn("🔁 هر روز ساعت ۰۸:۰۰ · بعدی:", listing)

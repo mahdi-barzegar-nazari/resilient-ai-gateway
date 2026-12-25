@@ -20,8 +20,9 @@ ban list, one user's rate-limit state, the search cache, and the key cooldowns. 
 restart; every reply that changes something says so. Keys are shown by position only, and no message text, key or token is
 ever stored in, or printed by, the panel. Every admin action is logged (admin id, action, arguments), never a secret.
 
-Reply format: Persian plain text, one fact per line, and no line starts with a Latin word (that would flip a line to
-left-to-right in a Persian chat). Adapters escape the text like any other reply.
+Reply format: Persian text, one fact per line. A command is never written inside a Persian sentence (the bidirectional
+algorithm scrambles it): it sits alone on its own line between backticks. Telegram shows it as copyable ``<code>``; Bale
+shows it plain (the adapter removes the backticks). Adapters escape the text like any other reply.
 """
 import logging
 import math
@@ -49,7 +50,7 @@ MAX_ID_DIGITS = 18
 LOG_ARGS_CHARS = 100
 
 RESTART_NOTE = "فقط تا راه‌اندازی مجدد معتبر است."
-GENERIC_FAILURE = "خطای داخلی در اجرای دستور؛ جزئیاتش در لاگ و در فهرست /admin errors ثبت شد."
+GENERIC_FAILURE = "خطای داخلی در اجرای دستور؛ جزئیاتش در لاگ و در فهرست خطاها ثبت شد:\n`/admin errors`"
 
 
 # ---------------------------------------------------------------- who is an admin
@@ -194,25 +195,26 @@ def _target(args):
 
 
 USAGE = {
-    "stats": "طرز استفاده: /admin stats",
-    "keys": "طرز استفاده: /admin keys ، /admin keys test [groq|gemini|tavily] ، /admin keys reset",
-    "users": f"طرز استفاده: /admin users [N] (N از 1 تا {TOP_USERS_MAX}، پیش‌فرض {TOP_USERS_DEFAULT})",
-    "user": "طرز استفاده: /admin user <tg|bale> <id> (id همان شناسه‌ی عددی است)",
-    "settings": "طرز استفاده: /admin settings",
-    "search": "طرز استفاده: /admin search on ، /admin search off ، /admin search clear",
-    "limit": "طرز استفاده: /admin limit <max> [window_seconds] (max از 0 تا 1000 که 0 یعنی خاموش؛ window_seconds از 1 تا 86400)",
+    "stats": "طرز استفاده:\n`/admin stats`",
+    "keys": "طرز استفاده:\n`/admin keys`\n`/admin keys test [groq|gemini|tavily]`\n`/admin keys reset`",
+    "users": f"طرز استفاده:\n`/admin users [N]`\nمقدار N از 1 تا {TOP_USERS_MAX}، پیش‌فرض {TOP_USERS_DEFAULT}",
+    "user": "طرز استفاده:\n`/admin user <tg|bale> <id>`\nمقدار id همان شناسه‌ی عددی است",
+    "settings": "طرز استفاده:\n`/admin settings`",
+    "search": "طرز استفاده:\n`/admin search on`\n`/admin search off`\n`/admin search clear`",
+    "limit": "طرز استفاده:\n`/admin limit <max> [window_seconds]`\nمقدار max از 0 تا 1000 که 0 یعنی خاموش؛ window_seconds از 1 تا 86400",
     "long": (
-        f"طرز استفاده: /admin long <max_tokens> [cost] (max_tokens از {LONG_TOKENS_RANGE[0]} تا {LONG_TOKENS_RANGE[1]}؛ "
-        f"cost از {LONG_COST_RANGE[0]} تا {LONG_COST_RANGE[1]} و یعنی هر درخواست حالت بلند چند جایگاه از سقف نرخ مصرف کند)"
+        "طرز استفاده:\n`/admin long <max_tokens> [cost]`\n"
+        f"مقدار max_tokens از {LONG_TOKENS_RANGE[0]} تا {LONG_TOKENS_RANGE[1]}؛ "
+        f"مقدار cost از {LONG_COST_RANGE[0]} تا {LONG_COST_RANGE[1]} و یعنی هر درخواست حالت بلند چند جایگاه از سقف نرخ مصرف کند"
     ),
-    "reset": "طرز استفاده: /admin reset",
-    "unlimit": "طرز استفاده: /admin unlimit <tg|bale> <id>",
-    "ban": f"طرز استفاده: /admin ban <tg|bale> <id> [minutes] (minutes از 1 تا {BAN_MINUTES_MAX}، پیش‌فرض {BAN_MINUTES_DEFAULT})",
-    "unban": "طرز استفاده: /admin unban <tg|bale> <id>",
-    "bans": "طرز استفاده: /admin bans",
-    "errors": f"طرز استفاده: /admin errors [N] (N از 1 تا {ERRORS_MAX}، پیش‌فرض {ERRORS_DEFAULT})",
+    "reset": "طرز استفاده:\n`/admin reset`",
+    "unlimit": "طرز استفاده:\n`/admin unlimit <tg|bale> <id>`",
+    "ban": f"طرز استفاده:\n`/admin ban <tg|bale> <id> [minutes]`\nمقدار minutes از 1 تا {BAN_MINUTES_MAX}، پیش‌فرض {BAN_MINUTES_DEFAULT}",
+    "unban": "طرز استفاده:\n`/admin unban <tg|bale> <id>`",
+    "bans": "طرز استفاده:\n`/admin bans`",
+    "errors": f"طرز استفاده:\n`/admin errors [N]`\nمقدار N از 1 تا {ERRORS_MAX}، پیش‌فرض {ERRORS_DEFAULT}",
 }
-UNKNOWN_COMMAND = "دستور ناشناخته است؛ فهرست دستورها را با /admin ببینید."
+UNKNOWN_COMMAND = "دستور ناشناخته است؛ فهرست دستورها:\n`/admin`"
 
 
 # ---------------------------------------------------------------- commands: overview and statistics
@@ -226,23 +228,23 @@ def _platforms_running():
 
 COMMAND_LIST = (
     "دستورها:",
-    "نمای کلی و این فهرست: /admin",
-    "آمار از شروع: /admin stats",
-    "وضعیت کلیدها: /admin keys",
-    "آزمایش کلیدها: /admin keys test [groq|gemini|tavily]",
-    "پایان استراحت کلیدها: /admin keys reset",
-    "پرکاربرترین‌ها: /admin users [N]",
-    "جزئیات یک کاربر: /admin user <tg|bale> <id>",
-    "تنظیمات اجرایی: /admin settings",
-    "برنامه‌ریز جستجو و حافظه‌ی نهان: /admin search on|off|clear",
-    "سقف نرخ: /admin limit <max> [window_seconds]",
-    "سقف خروجی و هزینه‌ی حالت بلند: /admin long <max_tokens> [cost]",
-    "بازگرداندن تنظیمات: /admin reset",
-    "پاک‌کردن شمارنده‌ی نرخ یک کاربر: /admin unlimit <tg|bale> <id>",
-    "مسدودسازی موقت: /admin ban <tg|bale> <id> [minutes]",
-    "رفع مسدودی: /admin unban <tg|bale> <id>",
-    "فهرست مسدودی‌ها: /admin bans",
-    "خطاهای اخیر: /admin errors [N]",
+    "نمای کلی و این فهرست:\n`/admin`",
+    "آمار از شروع:\n`/admin stats`",
+    "وضعیت کلیدها:\n`/admin keys`",
+    "آزمایش کلیدها:\n`/admin keys test [groq|gemini|tavily]`",
+    "پایان استراحت کلیدها:\n`/admin keys reset`",
+    "پرکاربرترین‌ها:\n`/admin users [N]`",
+    "جزئیات یک کاربر:\n`/admin user <tg|bale> <id>`",
+    "تنظیمات اجرایی:\n`/admin settings`",
+    "برنامه‌ریز جستجو و حافظه‌ی نهان:\n`/admin search on|off|clear`",
+    "سقف نرخ:\n`/admin limit <max> [window_seconds]`",
+    "سقف خروجی و هزینه‌ی حالت بلند:\n`/admin long <max_tokens> [cost]`",
+    "بازگرداندن تنظیمات:\n`/admin reset`",
+    "پاک‌کردن شمارنده‌ی نرخ یک کاربر:\n`/admin unlimit <tg|bale> <id>`",
+    "مسدودسازی موقت:\n`/admin ban <tg|bale> <id> [minutes]`",
+    "رفع مسدودی:\n`/admin unban <tg|bale> <id>`",
+    "فهرست مسدودی‌ها:\n`/admin bans`",
+    "خطاهای اخیر:\n`/admin errors [N]`",
 )
 
 
@@ -513,7 +515,7 @@ def _ban(args):
         return USAGE["ban"]
     platform, user_id = target
     if not bans.ban(platform, user_id, minutes):
-        return "فهرست مسدودی‌ها پر است؛ ابتدا با /admin unban چند مورد را بردارید."
+        return "فهرست مسدودی‌ها پر است؛ ابتدا چند مورد را بردارید:\n`/admin unban <tg|bale> <id>`"
     return f"کاربر {_who(platform, user_id)} برای {minutes} دقیقه مسدود شد و پیام‌هایش بی‌صدا نادیده گرفته می‌شود. {RESTART_NOTE}"
 
 

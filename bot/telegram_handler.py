@@ -31,7 +31,7 @@ from services.media_service import (
 )
 from services.tools import TOOLS, run_tool, split_command
 from services.web_service import fetch_web_context
-from utils.formatters import split_message, to_telegram_html
+from utils.formatters import split_message, strip_code_spans, to_telegram_html
 from utils.security import is_authorized, redact_secrets, short_err
 
 log = logging.getLogger(__name__)
@@ -127,34 +127,7 @@ def welcome_text(session):
         f"👇 با دکمه‌های زیر می‌توانید بدون تایپ دستور، وضعیت‌ها را تغییر دهید.\n"
         f"🎙️ ویس، 🖼️ عکس و 🔗 لینک هم بفرستید؛ پاسخ یا خلاصه‌ی تحلیلی می‌دهم.\n\n"
         f"<b>دستورات:</b>\n"
-        f"• /fast : فوق‌سریع Qwen\n"
-        f"• /smart : فوق‌هوشمند (120B)\n"
-        f"• /gemini : مدل Gemini متصل به وب\n"
-        f"• /exam_on : فعال‌سازی حل آزمون زبان\n"
-        f"• /exam_off : غیرفعال‌سازی آزمون زبان\n"
-        f"• /long_on : فعال‌سازی خروجی بلند (کدنویسی کامل)\n"
-        f"• /long_off : غیرفعال‌سازی خروجی بلند\n"
-        f"• /tag_on : نوشتن نام مدل ته هر پاسخ\n"
-        f"• /tag_off : خاموش کردن برچسب مدل\n"
-        f"• /voice_on : هر پاسخ یک پیام صوتی هم داشته باشد\n"
-        f"• /voice_off : فقط متن\n"
-        f"• /memory_on : روشن کردن حافظه\n"
-        f"• /memory_off : خاموش کردن حافظه\n"
-        f"• /clear : پاکسازی سابقه مکالمه\n"
-        f"• /id : نمایش شناسه‌ی عددی شما (برای فهرست دسترسی)\n"
-        f"• /panel : نمایش دوباره‌ی این پنل\n\n"
-        f"<b>ابزارهای دانشجویی:</b>\n"
-        f"• /debug متن خطا : ریشه‌یابی باگ و کد اصلاح‌شده\n"
-        f"• /tr متن : ترجمه (/tr de متن برای زبان دلخواه)\n"
-        f"• /say متن : خواندن متن با صدا (فقط /say = خواندن آخرین پاسخ)\n"
-        f"• /remind 30m متن : یادآوری (/reminders فهرست، /remind_del شماره حذف)\n"
-        f"• /read لینک : متن کامل صفحه‌ی وب\n"
-        f"• /wiki موضوع : متن مقاله‌ی ویکی‌پدیا\n"
-        f"• /arxiv عبارت یا شناسه : جستجوی مقاله و چکیده\n"
-        f"• /arxiv_full شناسه : خلاصه‌ی فارسی کل مقاله\n"
-        f"• /quiz : آزمون چهارگزینه‌ای (پایان: /quiz_stop)\n"
-        f"• 📄 فایل PDF بفرستید تا خوانده و تحلیل شود\n"
-        f"• 📎 فایل متنی/کد (txt، md، csv، json، py، ...)، docx یا zip هم خوانده می‌شود"
+        f"{messages.command_list(telegram=True)}"
     )
 
 
@@ -381,8 +354,14 @@ class TelegramApp:
         self.reply(message, reminders.run_command(PLATFORM_TELEGRAM, message.chat.id, cmd, arg), escape=True)
 
     def send_reminder(self, chat_id, text):
-        """Delivery of a due reminder (called from the reminder thread). Plain text; raises when Telegram refuses."""
-        self.bot.send_message(chat_id, text)
+        """Delivery of a due reminder (called from the reminder thread). Raises when Telegram refuses.
+
+        The stop command is sent as a copyable code span; if Telegram's HTML parser rejects it, the plain text goes out.
+        """
+        try:
+            self.bot.send_message(chat_id, to_telegram_html(text, escape=True), parse_mode='HTML')
+        except ApiTelegramException:
+            self.bot.send_message(chat_id, strip_code_spans(text))
 
     @_authorized
     def on_say(self, message):
@@ -471,7 +450,7 @@ class TelegramApp:
             return
         result = quiz_service.grade_quiz(self._session(chat_id), parts[1], int(parts[2]))
         if result is None:
-            self._answer_callback(call, "این سؤال دیگر فعال نیست؛ /quiz بفرستید.")
+            self._answer_callback(call, "این سؤال دیگر فعال نیست؛ این دستور را بفرستید:\n/quiz")
             return
         correct, text = result
         self._answer_callback(call, "✅ درست" if correct else "❌ نادرست")

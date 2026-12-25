@@ -403,7 +403,7 @@ def tool_read(arg, model_name=None):
     """/read <url>: return the cleaned full text of a page (a text proxy for blocked sites)."""
     urls = extract_urls(arg)
     if not urls:
-        raise ToolError("لینک را بعد از دستور بنویسید.\nمثال: /read https://example.com/article")
+        raise ToolError("لینک را بعد از دستور بنویسید.\nمثال:\n`/read https://example.com/article`")
     if not config.api_keys("tavily"):
         raise ToolError("خواندن صفحه به TAVILY_API_KEY نیاز دارد.")
     try:

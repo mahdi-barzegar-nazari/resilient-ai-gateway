@@ -63,6 +63,11 @@ def to_telegram_html(text, escape=False):
     return re.sub(r'\x00(\d+)\x00', lambda m: stash[int(m.group(1))], text)
 
 
+def strip_code_spans(text):
+    """Remove the single-backtick marks around a command, for a messenger that is sent as plain text (Bale)."""
+    return re.sub(r'(?<!`)`([^`\n]+)`(?!`)', r'\1', text)
+
+
 def truncate_text(text, limit):
     """Keep at most ``limit`` characters, preferring to cut at a line or sentence boundary."""
     if len(text) <= limit:

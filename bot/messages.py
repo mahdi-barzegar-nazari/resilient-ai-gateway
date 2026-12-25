@@ -1,65 +1,119 @@
 """User-facing texts of the platform adapters (Persian UI)."""
+import html
+from collections import namedtuple
 
 # ---------------------------------------------------------------- Telegram (HTML parse mode)
-TG_HELP_TEXT = """
-🤖 <b>راهنمای دستیار شخصی:</b>
+Item = namedtuple("Item", "desc commands telegram_only")
+Note = namedtuple("Note", "text in_welcome")
 
-<b>موتورهای هوش مصنوعی:</b>
-• /fast : فوق‌سریع Qwen
-• /smart : فوق‌هوشمند 120B
-• /gemini : مدل Gemini متصل به وب زنده
-• اگر Groq یا Gemini خطا بدهد، ربات خودکار روی مدل دیگر پاسخ می‌دهد
 
-<b>ویس و عکس:</b>
-• 🎙️ ویس بفرستید: به متن تبدیل می‌شود و پاسخ می‌گیرید
-• 🖼️ عکس بفرستید (کپشن اختیاری): با Gemini تحلیل یا حل می‌شود؛ در حالت آزمون پاسخ تک‌گزینه‌ای می‌دهد
+def _item(desc, *commands, telegram_only=False):
+    return Item(desc, commands, telegram_only)
 
-<b>حالت آزمون زبان:</b>
-• /exam_on : فعال‌سازی حل سریع و تک‌گزینه‌ای تست
-• /exam_off : غیرفعال‌سازی حالت آزمون
 
-<b>حالت خروجی بلند (کدنویسی و تحلیل مفصل):</b>
-• /long_on : پاسخ کامل و بدون خلاصه‌سازی (تا ۴۰۹۶ توکن، ارسال خودکار در چند پیام)
-• /long_off : بازگشت به پاسخ‌های کوتاه و سریع
+# One table drives the /help text and both welcome texts, so the three can never drift apart. A command is never written
+# inside a Persian sentence (right-to-left and left-to-right text scramble when mixed on one line): the description ends
+# with a colon and every command sits alone on the next line.
+HELP_SECTIONS = (
+    ("موتورهای هوش مصنوعی", (
+        _item("فوق‌سریع Qwen", "/fast"),
+        _item("فوق‌هوشمند 120B", "/smart"),
+        _item("مدل Gemini متصل به وب زنده", "/gemini"),
+        Note("اگر Groq یا Gemini خطا بدهد، ربات خودکار روی مدل دیگر پاسخ می‌دهد", False),
+    )),
+    ("ویس و عکس", (
+        Note("🎙️ ویس بفرستید: به متن تبدیل می‌شود و پاسخ می‌گیرید", False),
+        Note("🖼️ عکس بفرستید (کپشن اختیاری): با Gemini تحلیل یا حل می‌شود؛ در حالت آزمون پاسخ تک‌گزینه‌ای می‌دهد", False),
+    )),
+    ("حالت آزمون زبان", (
+        _item("فعال‌سازی حل سریع و تک‌گزینه‌ای تست", "/exam_on"),
+        _item("غیرفعال‌سازی حالت آزمون", "/exam_off"),
+    )),
+    ("حالت خروجی بلند (کدنویسی و تحلیل مفصل)", (
+        _item("پاسخ کامل و بدون خلاصه‌سازی (تا ۴۰۹۶ توکن، ارسال خودکار در چند پیام)", "/long_on"),
+        _item("بازگشت به پاسخ‌های کوتاه و سریع", "/long_off"),
+    )),
+    ("برچسب مدل (پیش‌فرض: خاموش)", (
+        _item("ته هر پاسخ نام مدلی که جواب داده نوشته شود", "/tag_on"),
+        _item("بدون برچسب", "/tag_off"),
+    )),
+    ("پاسخ صوتی (پیش‌فرض: خاموش)", (
+        _item("هر پاسخ، یک پیام صوتی هم بفرستد (با Gemini؛ بلند بودن پاسخ = خواندن ابتدای آن)", "/voice_on"),
+        _item("فقط متن", "/voice_off"),
+    )),
+    ("ابزارهای وب", (
+        _item("استعلام فوری از وب", "/web متن"),
+        _item("تست خروجی خام موتور جستجو", "/testweb عبارت"),
+        Note("🔗 لینک بفرستید (با یا بدون توضیح): محتوای صفحه استخراج و خلاصه‌ی تحلیلی نکات کلیدی آن ارائه می‌شود", False),
+    )),
+    ("ابزارهای دانشجویی", (
+        _item("ریشه‌ی باگ، کد اصلاح‌شده و روش پیشگیری", "/debug متن خطا"),
+        _item("ترجمه (فارسی ⇄ انگلیسی خودکار)", "/tr متن"),
+        _item("ترجمه به زبان دلخواه", "/tr de متن"),
+        _item("یادآوری (تاریخ شمسی هم می‌شود)", "/remind 30m متن", "/remind فردا 9:00 متن"),
+        _item("یادآور تکراری (هر شنبه 9:00 و هر 2 ساعت هم می‌شود)", "/remind هر روز 8:00 متن"),
+        _item("فهرست یادآورها", "/reminders"),
+        _item("حذف یادآور", "/remind_del شماره"),
+        _item("خواندن متن با صدا", "/say متن"),
+        _item("خواندن آخرین پاسخ با صدا", "/say"),
+        _item("متن کامل صفحه‌ی وب (پروکسی متن)", "/read لینک"),
+        _item("متن مقاله‌ی ویکی‌پدیا (فارسی یا انگلیسی)", "/wiki موضوع"),
+        _item("جستجوی مقاله و چکیده‌ی آن", "/arxiv عبارت یا شناسه"),
+        _item("خلاصه‌ی فارسی کل متن مقاله", "/arxiv_full شناسه"),
+        _item("آزمون چهارگزینه‌ای واژگان و گرامر", "/quiz"),
+        _item("آزمون با موضوع دلخواه", "/quiz toefl grammar"),
+        _item("پایان آزمون و امتیاز نهایی", "/quiz_stop"),
+        Note("📄 فایل PDF بفرستید (کپشن اختیاری): خلاصه، استخراج نکات یا حل تمرین‌ها", True),
+        Note("📎 فایل متنی یا کد (txt، md، csv، json، py، ...)، docx یا zip هم بفرستید تا خوانده شود", True),
+    )),
+    ("مدیریت حافظه (پیش‌فرض: خاموش)", (
+        _item("فعال‌سازی حافظه", "/memory_on"),
+        _item("غیرفعال‌سازی حافظه", "/memory_off"),
+        _item("پاکسازی سابقه مکالمه", "/clear"),
+        _item("نمایش شناسه‌ی عددی شما (برای فهرست دسترسی)", "/id"),
+    )),
+    ("پنل دکمه‌ای (فقط تلگرام)", (
+        _item("نمایش پنل دسترسی سریع با دکمه‌های شیشه‌ای", "/panel", telegram_only=True),
+    )),
+)
 
-<b>برچسب مدل (پیش‌فرض: خاموش):</b>
-• /tag_on : ته هر پاسخ نام مدلی که جواب داده نوشته شود
-• /tag_off : بدون برچسب
 
-<b>پاسخ صوتی (پیش‌فرض: خاموش):</b>
-• /voice_on : هر پاسخ، یک پیام صوتی هم بفرستد (با Gemini؛ بلند بودن پاسخ = خواندن ابتدای آن)
-• /voice_off : فقط متن
+def _render_item(item, html_mode):
+    if html_mode:
+        commands = "\n".join(f"<code>{html.escape(c, quote=False)}</code>" for c in item.commands)
+    else:
+        commands = "\n".join(item.commands)
+    return f"• {item.desc}:\n{commands}"
 
-<b>ابزارهای وب:</b>
-• <code>/web متن</code> : استعلام فوری از وب
-• <code>/testweb عبارت</code> : تست خروجی خام موتور جستجو
-• 🔗 لینک بفرستید (با یا بدون توضیح): محتوای صفحه استخراج و خلاصه‌ی تحلیلی نکات کلیدی آن ارائه می‌شود
 
-<b>ابزارهای دانشجویی:</b>
-• <code>/debug متن خطا</code> : ریشه‌ی باگ، کد اصلاح‌شده و روش پیشگیری
-• <code>/tr متن</code> : ترجمه (فارسی ⇄ انگلیسی خودکار؛ <code>/tr de متن</code> برای زبان دلخواه)
-• <code>/remind 30m متن</code> : یادآوری (<code>/remind فردا 9:00 متن</code>؛ تاریخ شمسی هم می‌شود)
-• <code>/remind هر روز 8:00 متن</code> : یادآور تکراری (هر شنبه 9:00، هر 2 ساعت)
-• <code>/reminders</code> : فهرست یادآورها، <code>/remind_del شماره</code> : حذف
-• <code>/say متن</code> : خواندن متن با صدا (فقط <code>/say</code> بعد از یک پاسخ، همان پاسخ را می‌خواند)
-• <code>/read لینک</code> : متن کامل صفحه‌ی وب (پروکسی متن)
-• <code>/wiki موضوع</code> : متن مقاله‌ی ویکی‌پدیا (فارسی یا انگلیسی)
-• <code>/arxiv عبارت یا شناسه</code> : جستجوی مقاله و چکیده‌ی آن
-• <code>/arxiv_full شناسه</code> : خلاصه‌ی فارسی کل متن مقاله
-• /quiz : آزمون چهارگزینه‌ای واژگان و گرامر (<code>/quiz toefl grammar</code> برای تعیین موضوع)
-• /quiz_stop : پایان آزمون و امتیاز نهایی
-• 📄 فایل PDF بفرستید (کپشن اختیاری): خلاصه، استخراج نکات یا حل تمرین‌ها
-• 📎 فایل متنی یا کد (txt، md، csv، json، py، ...)، docx یا zip هم بفرستید تا خوانده شود
+def _render_entries(entries, html_mode, welcome, telegram):
+    lines = []
+    for entry in entries:
+        if isinstance(entry, Note):
+            if not welcome or entry.in_welcome:
+                lines.append(f"• {entry.text}")
+        elif telegram or not entry.telegram_only:
+            lines.append(_render_item(entry, html_mode))
+    return lines
 
-<b>مدیریت حافظه (پیش‌فرض: خاموش):</b>
-• /memory_on : فعال‌سازی حافظه
-• /memory_off : غیرفعال‌سازی حافظه
-• /clear : پاکسازی سابقه مکالمه
-• /id : نمایش شناسه‌ی عددی شما (برای فهرست دسترسی)
 
-<b>پنل دکمه‌ای (فقط تلگرام):</b>
-• /panel : نمایش پنل دسترسی سریع با دکمه‌های شیشه‌ای
-"""
+def help_text():
+    """The Telegram /help text (HTML): every section with its title, then each command alone on its line."""
+    blocks = ["🤖 <b>راهنمای دستیار شخصی:</b>"]
+    for title, entries in HELP_SECTIONS:
+        blocks.append(f"<b>{title}:</b>\n" + "\n".join(_render_entries(entries, True, False, True)))
+    return "\n\n".join(blocks)
+
+
+def command_list(telegram):
+    """The flat command list of the welcome texts: HTML code spans on Telegram, plain lines on Bale."""
+    lines = []
+    for _, entries in HELP_SECTIONS:
+        lines += _render_entries(entries, telegram, True, telegram)
+    return "\n".join(lines)
+
+
+TG_HELP_TEXT = help_text()
 
 TG_ACTION_REPLIES = {
     "fast": "⚡️ <b>مدل فوق‌سریع Qwen فعال شد.</b>",
@@ -124,5 +178,5 @@ def rate_limited_text(seconds):
     """Notice for a user over the rate limit; ``seconds`` is how long to wait."""
     return f"⏳ فعلاً درخواست‌هایتان به سقف مجاز رسیده؛ لطفاً {seconds} ثانیه دیگر دوباره امتحان کنید."
 
-SAY_USAGE = "بعد از /say متن را بنویسید، یا بعد از یک پاسخ فقط /say بفرستید تا همان پاسخ خوانده شود."
+SAY_USAGE = "بعد از دستور، متن را بنویسید:\n`/say متن`\nیا بعد از یک پاسخ فقط این را بفرستید تا همان پاسخ خوانده شود:\n/say"
 SAY_TRUNCATED = "ℹ️ متن بلند بود؛ فقط ابتدای آن خوانده شد."

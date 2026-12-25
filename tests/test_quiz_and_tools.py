@@ -82,7 +82,7 @@ class QuizFlowTests(unittest.TestCase):
         self.outputs = ["garbage"]
         text, quiz_id = quiz.start_quiz(Session(), "", "H")
         self.assertIsNone(quiz_id)
-        self.assertIn("دوباره /quiz", text)
+        self.assertIn("دوباره این دستور را بفرستید:\n/quiz", text)
 
     def test_provider_failure_is_reported_without_state(self):
         with mock.patch.object(quiz, "process_ai_query", side_effect=RuntimeError("Groq | Gemini")):
@@ -160,7 +160,7 @@ class ToolsTests(unittest.TestCase):
         self.assertEqual(kwargs["model_name"], "some-model")
 
     def test_debug_without_argument_shows_usage(self):
-        self.assertIn("مثال: /debug", tools.run_tool("debug", "", "m"))
+        self.assertIn("مثال:\n`/debug ", tools.run_tool("debug", "", "m"))
 
     def test_tool_errors_become_text(self):
         with mock.patch.dict(tools.TOOLS, {"wiki": mock.Mock(side_effect=ToolError("friendly"))}):

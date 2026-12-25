@@ -16,12 +16,15 @@ TEHRAN_OFFSET = timezone(timedelta(hours=3, minutes=30), "Asia/Tehran")  # Iran 
 
 USAGE = (
     "⏰ روش استفاده:\n"
-    "/remind 30m تماس با علی\n"
-    "/remind 2 ساعت دیگه قرص\n"
-    "/remind 18:30 جلسه\n"
-    "/remind فردا 9:00 تحویل تمرین\n"
-    "/remind 1405/10/05 18:30 تولد مامان\n"
-    "تکرارشونده: /remind هر روز 8:00 قرص، /remind هر شنبه 9:00 جلسه، /remind هر 2 ساعت آب\n"
+    "`/remind 30m تماس با علی`\n"
+    "`/remind 2 ساعت دیگه قرص`\n"
+    "`/remind 18:30 جلسه`\n"
+    "`/remind فردا 9:00 تحویل تمرین`\n"
+    "`/remind 1405/10/05 18:30 تولد مامان`\n"
+    "تکرارشونده:\n"
+    "`/remind هر روز 8:00 قرص`\n"
+    "`/remind هر شنبه 9:00 جلسه`\n"
+    "`/remind هر 2 ساعت آب`\n"
     "واحدها: m (دقیقه)، h (ساعت)، d (روز)، w (هفته) یا فارسی. ساعت به وقت تهران است."
 )
 
@@ -319,7 +322,7 @@ def _repeat_clock(rest, kind):
     """The clock part of "هر روز 8:00" / "هر شنبه 9:00": the rule string and the rest of the text."""
     clock = _read_clock(rest)
     if clock is None:
-        raise WhenError("ساعت را هم بنویسید؛ مثلاً: /remind هر روز 8:00 قرص")
+        raise WhenError("ساعت را هم بنویسید؛ مثلاً:\n`/remind هر روز 8:00 قرص`")
     hour, minute, rest = clock
     return f"{kind}@{hour:02d}:{minute:02d}", rest
 

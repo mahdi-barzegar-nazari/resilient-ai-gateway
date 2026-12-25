@@ -26,7 +26,7 @@ DEFAULT_RATE = 24000          # Gemini TTS: 24 kHz, mono, 16-bit
 FFMPEG_TIMEOUT_SECONDS = 30
 OPUS_BITRATE = "32k"
 NO_KEY_TEXT = "ساخت صدا به GEMINI_API_KEY نیاز دارد."
-NO_TEXT_TEXT = "متنی برای خواندن نیست. بعد از /say متن را بنویسید یا بعد از یک پاسخ فقط /say بفرستید."
+NO_TEXT_TEXT = "متنی برای خواندن نیست. بعد از دستور، متن را بنویسید:\n`/say متن`\nیا بعد از یک پاسخ فقط این را بفرستید:\n/say"
 
 _CODE_BLOCK = re.compile(r"```.*?```", re.S)
 _INLINE_CODE = re.compile(r"`([^`]*)`")

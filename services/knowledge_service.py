@@ -80,7 +80,7 @@ def wiki_lookup(lang, topic):
 
 def tool_wiki(arg, model_name=None):
     if not arg:
-        raise ToolError("موضوع را بعد از دستور بنویسید.\nمثال: /wiki Dijkstra's algorithm\nیا: /wiki الگوریتم دایکسترا")
+        raise ToolError("موضوع را بعد از دستور بنویسید.\nمثال:\n`/wiki Dijkstra's algorithm`\nیا:\n`/wiki الگوریتم دایکسترا`")
     langs = ["fa", "en"] if PERSIAN_CHARS.search(arg) else ["en", "fa"]
     failed = 0
     for lang in langs:
@@ -158,7 +158,7 @@ def format_arxiv_authors(authors):
 
 def tool_arxiv(arg, model_name=None):
     if not arg:
-        raise ToolError("عبارت جستجو یا شناسه‌ی مقاله را بنویسید.\nمثال: /arxiv attention is all you need\nیا: /arxiv 1706.03762")
+        raise ToolError("عبارت جستجو یا شناسه‌ی مقاله را بنویسید.\nمثال:\n`/arxiv attention is all you need`\nیا:\n`/arxiv 1706.03762`")
     paper_id = parse_arxiv_id(arg)
     terms = [] if paper_id else re.findall(r'[\w\-]+', arg)[:8]
     if not paper_id and not terms:
@@ -184,13 +184,13 @@ def tool_arxiv(arg, model_name=None):
             f"🗓 {p['date']} | 🏷 {p['category']} | 🆔 {p['id']}\n\n"
             f"چکیده:\n{p['summary']}\n\n"
             f"🔗 https://arxiv.org/abs/{p['id']}\n"
-            f"برای خلاصه‌ی فارسی کل مقاله: /arxiv_full {p['id']}"
+            f"برای خلاصه‌ی فارسی کل مقاله:\n`/arxiv_full {p['id']}`"
         )
 
     lines = [f"🔎 نتایج ArXiv برای «{arg}»:", ""]
     for i, p in enumerate(papers, 1):
         lines += [f"{i}) {p['title']}", f"   👤 {format_arxiv_authors(p['authors'])}", f"   🗓 {p['date']} | 🆔 {p['id']}", ""]
-    lines.append("برای چکیده: /arxiv شناسه\nبرای خلاصه‌ی فارسی کل مقاله: /arxiv_full شناسه")
+    lines.append("برای چکیده:\n`/arxiv شناسه`\nبرای خلاصه‌ی فارسی کل مقاله:\n`/arxiv_full شناسه`")
     return "\n".join(lines)
 
 
@@ -198,7 +198,7 @@ def tool_arxiv_full(arg, model_name=None):
     """Download the paper's PDF and let Gemini read the whole document."""
     paper_id = parse_arxiv_id(arg)
     if not paper_id:
-        raise ToolError("شناسه‌ی مقاله را بنویسید.\nمثال: /arxiv_full 1706.03762")
+        raise ToolError("شناسه‌ی مقاله را بنویسید.\nمثال:\n`/arxiv_full 1706.03762`")
     if not clients.gemini_client:
         raise ToolError(PDF_NEEDS_GEMINI_TEXT)
     try:

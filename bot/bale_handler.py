@@ -24,7 +24,7 @@ from services.media_service import (
     pdf_input, pdf_memory_text, pdf_too_big_text,
 )
 from services.tools import TOOLS, run_tool, split_command
-from utils.formatters import split_message
+from utils.formatters import split_message, strip_code_spans
 from utils.security import is_authorized_bale, redact_secrets, short_err
 
 log = logging.getLogger(__name__)
@@ -59,33 +59,7 @@ def welcome_text(session):
         f"پاسخ صوتی: {voice_state}\n\n"
         f"🎙️ ویس، 🖼️ عکس و 🔗 لینک هم بفرستید؛ پاسخ یا خلاصه‌ی تحلیلی می‌دهم.\n\n"
         f"دستورات:\n"
-        f"• /fast : فوق‌سریع Qwen\n"
-        f"• /smart : فوق‌هوشمند (120B)\n"
-        f"• /gemini : مدل Gemini متصل به وب\n"
-        f"• /exam_on : فعال‌سازی حل آزمون زبان\n"
-        f"• /exam_off : غیرفعال‌سازی آزمون زبان\n"
-        f"• /long_on : فعال‌سازی خروجی بلند (کدنویسی کامل)\n"
-        f"• /long_off : غیرفعال‌سازی خروجی بلند\n"
-        f"• /tag_on : نوشتن نام مدل ته هر پاسخ\n"
-        f"• /tag_off : خاموش کردن برچسب مدل\n"
-        f"• /voice_on : هر پاسخ یک پیام صوتی هم داشته باشد\n"
-        f"• /voice_off : فقط متن\n"
-        f"• /memory_on : روشن کردن حافظه\n"
-        f"• /memory_off : خاموش کردن حافظه\n"
-        f"• /clear : پاکسازی تاریخچه مکالمه\n"
-        f"• /id : نمایش شناسه‌ی عددی شما (برای فهرست دسترسی)\n\n"
-        f"ابزارهای دانشجویی:\n"
-        f"• /debug متن خطا : ریشه‌یابی باگ و کد اصلاح‌شده\n"
-        f"• /tr متن : ترجمه (/tr de متن برای زبان دلخواه)\n"
-        f"• /say متن : خواندن متن با صدا (فقط /say = خواندن آخرین پاسخ)\n"
-        f"• /remind 30m متن : یادآوری (/reminders فهرست، /remind_del شماره حذف)\n"
-        f"• /read لینک : متن کامل صفحه‌ی وب\n"
-        f"• /wiki موضوع : متن مقاله‌ی ویکی‌پدیا\n"
-        f"• /arxiv عبارت یا شناسه : جستجوی مقاله و چکیده\n"
-        f"• /arxiv_full شناسه : خلاصه‌ی فارسی کل مقاله\n"
-        f"• /quiz : آزمون چهارگزینه‌ای (پایان: /quiz_stop)\n"
-        f"• 📄 فایل PDF بفرستید تا خوانده و تحلیل شود\n"
-        f"• 📎 فایل متنی/کد (txt، md، csv، json، py، ...)، docx یا zip هم خوانده می‌شود"
+        f"{messages.command_list(telegram=False)}"
     )
 
 
@@ -112,7 +86,7 @@ class BaleApp:
 
     def send_reminder(self, chat_id, text):
         """Delivery of a due reminder (called from the reminder thread). Unlike ``send`` it raises, so a failure is retried."""
-        resp = requests.post(f"{self.base_url}/sendMessage", json={"chat_id": chat_id, "text": text}, timeout=10)
+        resp = requests.post(f"{self.base_url}/sendMessage", json={"chat_id": chat_id, "text": strip_code_spans(text)}, timeout=10)
         resp.raise_for_status()
         try:
             ok = resp.json().get("ok", True)
@@ -275,7 +249,7 @@ class BaleApp:
         if letter and quiz_service.has_active_quiz(session):
             result = quiz_service.grade_quiz(session, letter)
             if result is not None:
-                self.send(chat_id, result[1] + "\n\nسؤال بعدی: /quiz")
+                self.send(chat_id, result[1] + "\n\nسؤال بعدی:\n/quiz")
                 return True
 
         if not user_text.startswith("/"):
@@ -283,25 +257,25 @@ class BaleApp:
         cmd, arg = split_command(user_text)
 
         if cmd in reminders.COMMANDS:
-            self.send(chat_id, reminders.run_command(PLATFORM_BALE, chat_id, cmd, arg))
+            self.send(chat_id, strip_code_spans(reminders.run_command(PLATFORM_BALE, chat_id, cmd, arg)))
             return True
         if cmd in TOOLS:
             # /wiki and /arxiv only call free public APIs, so they do not use the AI quota.
             if is_metered_tool(cmd) and not self._within_limit(chat_id, user_id):
                 return True
-            self.send(chat_id, run_tool(cmd, arg, session.model))
+            self.send(chat_id, strip_code_spans(run_tool(cmd, arg, session.model)))
             return True
         if cmd == "say":
             text = arg or session.last_answer
             if not text.strip():
-                self.send(chat_id, messages.SAY_USAGE)
+                self.send(chat_id, strip_code_spans(messages.SAY_USAGE))
                 return True
             if not self._within_limit(chat_id, user_id):
                 return True
             try:
                 voice = tts_service.make_voice(text)
             except ToolError as e:
-                self.send(chat_id, str(e))
+                self.send(chat_id, strip_code_spans(str(e)))
                 return True
             except Exception as e:
                 stats.record_error("tts", e)
@@ -345,7 +319,7 @@ class BaleApp:
         if command == "admin":
             reply = admin.handle(PLATFORM_BALE, from_user_id, msg.get("chat", {}).get("type"), user_text)
             if reply is not None:
-                self.send(chat_id, reply)
+                self.send(chat_id, strip_code_spans(reply))
             return
 
         if not is_authorized_bale(from_user_id, chat_id):

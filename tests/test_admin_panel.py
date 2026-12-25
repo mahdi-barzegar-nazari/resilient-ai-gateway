@@ -1,4 +1,5 @@
 """The admin panel's shared command layer (core/admin.py): access, every command, bad input, formatting, secrecy."""
+import re
 import unicodedata
 from types import SimpleNamespace
 from unittest import mock
@@ -56,6 +57,9 @@ def first_strong_direction(line):
             return direction
     return None
 
+
+# A line holding exactly one command in backticks: the only kind of line allowed to start with a Latin letter.
+COMMAND_LINE = re.compile(r"^`/admin[^`\n]*`$")
 
 class AdminPanelTestCase(BaseTestCase):
     def setUp(self):
@@ -116,8 +120,9 @@ class AdminPanelTestCase(BaseTestCase):
         self.pools["groq"].call(lambda key: raise_http(429) if key == GROQ_KEYS[0] else "ok")
 
     def assert_rtl_friendly(self, text):
+        """Every line starts right-to-left, except a line that is nothing but one command in backticks (by design)."""
         for line in text.splitlines():
-            if line.strip():
+            if line.strip() and not COMMAND_LINE.match(line):
                 self.assertIn(first_strong_direction(line), ("R", "AL"), f"line would start left-to-right: {line!r}")
 
     def assert_no_key_material(self, text):
@@ -205,16 +210,21 @@ class FormattingAndSecrecyTests(AdminPanelTestCase):
         replies.append(self.ask("nonsense"))
         return replies
 
-    def test_every_reply_is_a_string_and_no_line_starts_with_a_latin_word(self):
+    def test_every_reply_is_a_string_and_only_command_lines_start_with_a_latin_word(self):
         for reply in self.every_reply():
             self.assertIsInstance(reply, str)
             self.assertTrue(reply.strip())
             self.assert_rtl_friendly(reply)
 
-    def test_replies_are_plain_text(self):
+    def test_replies_are_plain_text_with_commands_alone_on_a_line_in_backticks(self):
         for reply in self.every_reply():
-            for marker in ("`", "**", "__", "<b>", "<i>", "<code>", "</", "&lt;", "&amp;"):
+            for marker in ("**", "__", "<b>", "<i>", "<code>", "</", "&lt;", "&amp;"):
                 self.assertNotIn(marker, reply)
+            for line in reply.splitlines():
+                if "`" in line:
+                    self.assertRegex(line, COMMAND_LINE, f"a backtick outside a lone command line: {line!r}")
+                if line.startswith("/"):
+                    self.fail(f"a command must be wrapped in backticks on its own line: {line!r}")
 
     def test_replies_stay_within_one_message_even_for_the_largest_listings(self):
         for number in range(30):
@@ -285,8 +295,8 @@ class BadArgumentTests(AdminPanelTestCase):
             for command in commands:
                 with self.subTest(command=command):
                     reply = self.ask(command)
-                    self.assertTrue(reply.startswith(f"طرز استفاده: /admin {name}"), reply)
-                    self.assertEqual(len(reply.splitlines()), 1)  # short
+                    self.assertTrue(reply.startswith(f"طرز استفاده:\n`/admin {name}"), reply)
+                    self.assertLessEqual(len(reply.splitlines()), 5)  # short
         self.assertEqual(len(bans.bans), 0)
         self.assertEqual((config.RATE_LIMIT_MAX, config.RATE_LIMIT_WINDOW_SECONDS, config.SEARCH_PLANNER_ENABLED), (20, 60.0, True))
 

@@ -110,7 +110,7 @@ class LongCommandTests(AdminPanelTestCase):
         for command in bad:
             with self.subTest(command=command):
                 reply = self.ask(command)
-                self.assertTrue(reply.startswith("طرز استفاده: /admin long"), reply)
+                self.assertTrue(reply.startswith("طرز استفاده:\n`/admin long"), reply)
                 self.assertEqual((config.LONG_MODE_MAX_TOKENS, config.LONG_MODE_COST), (4096, 3))
 
     def test_a_valid_token_cap_with_a_bad_cost_changes_neither(self):

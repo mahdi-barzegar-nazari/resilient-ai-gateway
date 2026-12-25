@@ -103,12 +103,12 @@ class ReminderService:
             if len(self._mine(platform, chat_id)) >= config.REMINDER_MAX_PENDING:
                 raise ToolError(
                     f"حداکثر {reminder_time.digits_fa(config.REMINDER_MAX_PENDING)} یادآور هم‌زمان ممکن است؛ "
-                    "با /reminders ببینید و با /remind_del حذف کنید."
+                    "فهرست و حذف:\n`/reminders`\n`/remind_del شماره`"
                 )
             if repeat and sum(1 for r in self._mine(platform, chat_id) if r.repeat) >= config.REMINDER_MAX_REPEATING:
                 raise ToolError(
                     f"حداکثر {reminder_time.digits_fa(config.REMINDER_MAX_REPEATING)} یادآور تکرارشونده ممکن است؛ "
-                    "با /reminders ببینید و با /remind_del حذف کنید."
+                    "فهرست و حذف:\n`/reminders`\n`/remind_del شماره`"
                 )
             try:
                 row = self.store.add(platform, chat_id, due, text, repeat)
@@ -194,7 +194,7 @@ class ReminderService:
             text += f"\n(با {reminder_time.format_delta(late)} تأخیر؛ ربات در آن زمان در دسترس نبود)"
         repeat = row.repeat if row.repeat and reminder_time.valid_rule(row.repeat) else None  # a bad rule makes it a one-off
         if repeat:
-            text += f"\n🔁 {reminder_time.describe_repeat(repeat)} · توقف: /remind_del {reminder_time.digits_fa(row.id)}"
+            text += f"\n🔁 {reminder_time.describe_repeat(repeat)}\nتوقف:\n`/remind_del {reminder_time.digits_fa(row.id)}`"
         try:
             if send is None:
                 raise RuntimeError(f"no sender for platform {row.platform}")
@@ -267,8 +267,8 @@ service = ReminderService()
 # ---------------------------------------------------------------- the commands, shared by both adapters
 COMMANDS = ("remind", "reminders", "remind_del")
 NOT_PERSISTENT_NOTE = "⚠️ ذخیره‌سازی پایدار تنظیم نشده؛ این یادآور با ری‌استارت ربات پاک می‌شود."
-NO_REMINDERS = "یادآور فعالی ندارید. برای ساختن: /remind 30m متن"
-DEL_USAGE = "شماره‌ی یادآور را بنویسید: /remind_del 12 (یا /remind_del all). فهرست: /reminders"
+NO_REMINDERS = "یادآور فعالی ندارید. برای ساختن:\n`/remind 30m متن`"
+DEL_USAGE = "شماره‌ی یادآور را بنویسید:\n`/remind_del 12`\nیا برای حذف همه:\n`/remind_del all`\nفهرست:\n`/reminders`"
 _LIST_TEXT_CHARS = 80
 
 
@@ -310,7 +310,7 @@ def _set(svc, platform, chat_id, arg):
         f"📝 {row.text}",
     ]
     if rule:
-        lines.append(f"توقف: /remind_del {reminder_time.digits_fa(row.id)}")
+        lines += ["توقف:", f"`/remind_del {reminder_time.digits_fa(row.id)}`"]
     if not svc.persistent:
         lines.append(NOT_PERSISTENT_NOTE)
     return "\n".join(lines)
@@ -326,7 +326,7 @@ def _list(svc, platform, chat_id):
         f"{reminder_time.format_when(_local(r.due))}\n   {_short(r.text)}"
         for r in rows
     ]
-    lines.append("حذف: /remind_del شماره")
+    lines += ["حذف:", "`/remind_del شماره`"]
     return "\n".join(lines)
 
 
@@ -339,4 +339,4 @@ def _delete(svc, platform, chat_id, arg):
         return DEL_USAGE
     if svc.remove(platform, chat_id, int(word)):
         return f"🗑️ یادآور {reminder_time.digits_fa(word)} حذف شد."
-    return "یادآوری با این شماره در این گفتگو نیست. فهرست: /reminders"
+    return "یادآوری با این شماره در این گفتگو نیست. فهرست:\n`/reminders`"
