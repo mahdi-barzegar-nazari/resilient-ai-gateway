@@ -43,6 +43,13 @@ log = logging.getLogger(__name__)
 PLATFORM_LABELS = {PLATFORM_TELEGRAM: "تلگرام", PLATFORM_BALE: "بله"}
 PROVIDER_LABELS = {"groq": "Groq", "gemini": "Gemini", "tavily": "Tavily"}
 
+
+def provider_label(provider):
+    """Display name; the last-resort provider is shown under the name the operator gave it (``FALLBACK_LABEL``)."""
+    if provider == "fallback":
+        return f"{config.FALLBACK_LABEL} (جایگزین نهایی)"
+    return PROVIDER_LABELS[provider]
+
 TOP_USERS_DEFAULT, TOP_USERS_MAX = 10, 25
 ERRORS_DEFAULT, ERRORS_MAX = 10, 20
 BAN_MINUTES_DEFAULT, BAN_MINUTES_MAX = 60, 1440
@@ -196,7 +203,7 @@ def _target(args):
 
 USAGE = {
     "stats": "طرز استفاده:\n`/admin stats`",
-    "keys": "طرز استفاده:\n`/admin keys`\n`/admin keys test [groq|gemini|tavily]`\n`/admin keys reset`",
+    "keys": "طرز استفاده:\n`/admin keys`\n`/admin keys test [groq|gemini|tavily|fallback]`\n`/admin keys reset`",
     "users": f"طرز استفاده:\n`/admin users [N]`\nمقدار N از 1 تا {TOP_USERS_MAX}، پیش‌فرض {TOP_USERS_DEFAULT}",
     "user": "طرز استفاده:\n`/admin user <tg|bale> <id>`\nمقدار id همان شناسه‌ی عددی است",
     "settings": "طرز استفاده:\n`/admin settings`",
@@ -231,7 +238,7 @@ COMMAND_LIST = (
     "نمای کلی و این فهرست:\n`/admin`",
     "آمار از شروع:\n`/admin stats`",
     "وضعیت کلیدها:\n`/admin keys`",
-    "آزمایش کلیدها:\n`/admin keys test [groq|gemini|tavily]`",
+    "آزمایش کلیدها:\n`/admin keys test [groq|gemini|tavily|fallback]`",
     "پایان استراحت کلیدها:\n`/admin keys reset`",
     "پرکاربرترین‌ها:\n`/admin users [N]`",
     "جزئیات یک کاربر:\n`/admin user <tg|bale> <id>`",
@@ -304,7 +311,7 @@ def _keys_status():
     lines = ["وضعیت کلیدهای API (فقط با شماره؛ خود کلیدها هرگز نمایش داده نمی‌شوند)"]
     for provider in key_check.PROVIDERS:
         status = key_check.pool_of(provider).snapshot()
-        label = PROVIDER_LABELS[provider]
+        label = provider_label(provider)
         if not status.total:
             lines.append(f"سرویس {label}: کلیدی تنظیم نشده است")
             continue
@@ -318,9 +325,15 @@ def _keys_status():
     return "\n".join(lines)
 
 
+ERROR_HINTS = {
+    "ModelRejected": "مدل یا آدرس پذیرفته نشد؛ MODEL_FALLBACK و FALLBACK_BASE_URL را بررسی کنید",
+    "BadBaseUrl": "FALLBACK_BASE_URL باید با https:// شروع شود",
+}
+
+
 def _key_result_text(result):
     if result.error:
-        return f"خطای نامشخص ({result.error})"
+        return ERROR_HINTS.get(result.error) or f"خطای نامشخص ({result.error})"
     if result.failure is None:
         return "سالم (OK)"
     return {
@@ -334,7 +347,7 @@ def _keys_test(provider):
     providers = (provider,) if provider else key_check.PROVIDERS
     lines = ["آزمایش کلیدها (برای هر کلید یک درخواست کوچک؛ کمی از سهمیه مصرف می‌شود)"]
     for name in providers:
-        lines.append(f"سرویس {PROVIDER_LABELS[name]}:")
+        lines.append(f"سرویس {provider_label(name)}:")
         results = key_check.check_keys(name)
         if not results:
             lines.append("کلیدی تنظیم نشده است")

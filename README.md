@@ -417,7 +417,7 @@ A small operator panel for whoever runs the bot. It is written once, in `core/ad
 | `/admin` | Overview (uptime, running platforms, headline numbers) and the command list |
 | `/admin stats` | Counters since the last restart: active chats and users per platform, AI requests, rate-limit blocks, failovers, searches, cache hits, search-planner decisions and fallbacks, errors |
 | `/admin keys` | Per provider (Groq, Gemini, Tavily): total, available, cooling (seconds left and reason), rotations and failures. Keys appear by position only |
-| `/admin keys test [groq\|gemini\|tavily]` | One tiny real request per key: OK, rate-limited or invalid, and the cooldown state is updated to match (this spends a little quota) |
+| `/admin keys test [groq\|gemini\|tavily\|fallback]` | One tiny real request per key: OK, rate-limited or invalid, and the cooldown state is updated to match (this spends a little quota) |
 | `/admin keys reset` | End every key cooldown |
 | `/admin users [N]` | Top N users by request count (default 10, max 25) |
 | `/admin user <tg\|bale> <id>` | Requests (total and slots used in the current window), blocks, last seen, whether the user is exempt from the rate limit, ban status, and that chat's model, memory and exam mode. Ids and counts only |
