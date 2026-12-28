@@ -410,7 +410,6 @@ class TelegramAdminTests(SharedScenarios, TelegramDriver, BaseTestCase):
         self.assertNotIn("admin", th.messages.TG_HELP_TEXT.lower())
         self.assertNotIn("admin", th.welcome_text(Session()).lower())
         self.assertIn("/id", th.messages.TG_HELP_TEXT)  # /id is public, so it is listed
-        self.assertIn("/id", th.welcome_text(Session()))
 
     def test_a_banned_users_button_presses_are_dropped_silently(self):
         bans.ban(self.platform, USER, 30)

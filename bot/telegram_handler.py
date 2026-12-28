@@ -11,10 +11,10 @@ import time
 
 import telebot
 from telebot.apihelper import ApiTelegramException
-from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
+from telebot.types import BotCommand, InlineKeyboardMarkup, InlineKeyboardButton
 
 import config
-from bot import messages
+from bot import messages, telegram_menu
 from core import admin, bans, stats
 from core import reminders
 from core.errors import ToolError
@@ -48,12 +48,22 @@ def _admitted(user_id, chat_id):
     return True
 
 
+def _leave_input_mode(message):
+    """A command or a file ends the "send me the text" state a menu button started; only plain text feeds the waiting tool."""
+    text = getattr(message, "text", None)
+    if text is None or text.startswith("/"):
+        session = sessions.peek(PLATFORM_TELEGRAM, message.chat.id)
+        if session is not None:
+            session.clear_pending()
+
+
 def _authorized(handler):
     """Silently ignore messages of users that are not on the allow-list or are banned."""
     @functools.wraps(handler)
     def wrapper(self, message):
         if not _admitted(message.from_user.id, message.chat.id):
             return None
+        _leave_input_mode(message)
         return handler(self, message)
     return wrapper
 
@@ -91,44 +101,7 @@ def quiz_next_keyboard():
     return kb
 
 
-def panel_keyboard(session):
-    """Quick-access inline keyboard; the active option of every group is marked with ✅."""
-    def btn(label, action, active):
-        return InlineKeyboardButton(("✅ " if active else "") + label, callback_data=f"cmd:{action}")
-
-    kb = InlineKeyboardMarkup()
-    kb.row(
-        btn("⚡️ سریع", "fast", session.model == config.MODEL_FAST),
-        btn("🧠 هوشمند", "smart", session.model == config.MODEL_SMART),
-        btn("🌐 Gemini", "gemini", session.model == config.MODEL_GEMINI),
-    )
-    kb.row(btn("💾 حافظه روشن", "memory_on", session.memory_on), btn("💾 حافظه خاموش", "memory_off", not session.memory_on))
-    kb.row(btn("🎯 آزمون روشن", "exam_on", session.exam_mode), btn("🎯 آزمون خاموش", "exam_off", not session.exam_mode))
-    kb.row(btn("📜 بلند روشن", "long_on", session.long_mode), btn("📜 بلند خاموش", "long_off", not session.long_mode))
-    kb.row(btn("🧠 برچسب مدل روشن", "tag_on", session.show_model), btn("🧠 برچسب مدل خاموش", "tag_off", not session.show_model))
-    kb.row(btn("🔊 پاسخ صوتی روشن", "voice_on", session.voice_replies), btn("🔊 پاسخ صوتی خاموش", "voice_off", not session.voice_replies))
-    return kb
-
-
-def welcome_text(session):
-    mem_state = "✅ روشن" if session.memory_on else "❌ خاموش"
-    exam_state = "🎯 فعال" if session.exam_mode else "⚪️ غیرفعال"
-    long_state = "📜 فعال" if session.long_mode else "⚪️ غیرفعال"
-    tag_state = "🧠 روشن" if session.show_model else "⚪️ خاموش"
-    voice_state = "🔊 روشن" if session.voice_replies else "⚪️ خاموش"
-    return (
-        f"سلام! دستیار هوش مصنوعی در تلگرام آماده است.\n\n"
-        f"⚙️ <b>موتور فعال:</b> <code>{session.model}</code>\n"
-        f"💾 <b>وضعیت حافظه:</b> {mem_state}\n"
-        f"🎯 <b>حالت آزمون:</b> {exam_state}\n"
-        f"📜 <b>خروجی بلند:</b> {long_state}\n"
-        f"🧠 <b>برچسب مدل:</b> {tag_state}\n"
-        f"🔊 <b>پاسخ صوتی:</b> {voice_state}\n\n"
-        f"👇 با دکمه‌های زیر می‌توانید بدون تایپ دستور، وضعیت‌ها را تغییر دهید.\n"
-        f"🎙️ ویس، 🖼️ عکس و 🔗 لینک هم بفرستید؛ پاسخ یا خلاصه‌ی تحلیلی می‌دهم.\n\n"
-        f"<b>دستورات:</b>\n"
-        f"{messages.command_list(telegram=True)}"
-    )
+welcome_text = telegram_menu.welcome_text
 
 
 class TelegramApp:
@@ -137,7 +110,15 @@ class TelegramApp:
         self._register_handlers()
 
     def run(self):
+        self._register_command_menu()
         self.bot.infinity_polling()
+
+    def _register_command_menu(self):
+        """Publish the "/" command menu of Telegram. A failure only costs the menu, never the bot."""
+        try:
+            self.bot.set_my_commands([BotCommand(name, description) for name, description in messages.BOT_COMMANDS])
+        except Exception as e:
+            log.warning("Could not set the command menu: %s", short_err(e))
 
     # ------------------------------------------------------------ wiring
     def _register_handlers(self):
@@ -146,7 +127,12 @@ class TelegramApp:
         b.message_handler(commands=['admin'])(self.on_admin)
         b.message_handler(commands=['id'])(self.on_id)
         b.message_handler(commands=['start', 'panel', 'menu'])(self.on_start)
-        b.callback_query_handler(func=lambda call: bool(call.data) and call.data.startswith("cmd:"))(self.on_panel_callback)
+        b.callback_query_handler(func=lambda call: bool(call.data) and call.data.startswith(telegram_menu.ACTION_PREFIX))(
+            self.on_panel_callback)
+        b.callback_query_handler(func=lambda call: bool(call.data) and call.data.startswith(telegram_menu.MENU_PREFIX))(
+            self.on_menu_callback)
+        b.callback_query_handler(func=lambda call: bool(call.data) and call.data.startswith(telegram_menu.TOOL_PREFIX))(
+            self.on_tool_callback)
         b.message_handler(commands=['help'])(self.on_help)
         for action in SETTING_ACTIONS:
             b.message_handler(commands=[action])(self._make_setting_handler(action))
@@ -264,32 +250,81 @@ class TelegramApp:
     # ------------------------------------------------------------ start / panel / help / settings
     @_authorized
     def on_start(self, message):
-        session = self._session(message.chat.id)
-        self.reply(message, welcome_text(session), reply_markup=panel_keyboard(session))
+        text, markup = telegram_menu.page(telegram_menu.PAGE_MAIN, self._session(message.chat.id))
+        self.reply(message, text, reply_markup=markup)
 
-    def on_panel_callback(self, call):
-        if call.message is None or not _admitted(call.from_user.id, call.message.chat.id):
-            self._answer_callback(call)
-            return
-        chat_id = call.message.chat.id
-        action = call.data[len("cmd:"):]
-        session = self._session(chat_id)
-        if not session.apply_action(action):
-            self._answer_callback(call)
-            return
-        self._answer_callback(call, messages.PANEL_TOASTS.get(action, "انجام شد"))
+    def _show_page(self, call, page_name):
+        """Edit the menu message in place into another page."""
+        text, markup = telegram_menu.page(page_name, self._session(call.message.chat.id))
         try:
             self.bot.edit_message_text(
-                to_telegram_html(welcome_text(session)),
-                chat_id,
-                call.message.message_id,
-                parse_mode='HTML',
-                reply_markup=panel_keyboard(session)
+                to_telegram_html(text), call.message.chat.id, call.message.message_id, parse_mode='HTML', reply_markup=markup
             )
         except ApiTelegramException as e:
             # Pressing the already-active option leaves the text unchanged; Telegram answers with this error.
             if "message is not modified" not in str(e):
-                log.warning("Panel update error: %s", short_err(e))
+                log.warning("Menu update error: %s", short_err(e))
+
+    def on_panel_callback(self, call):
+        """A model or toggle button (``cmd:<action>``): apply it and redraw the page that holds the button."""
+        if call.message is None or not _admitted(call.from_user.id, call.message.chat.id):
+            self._answer_callback(call)
+            return
+        action = call.data[len(telegram_menu.ACTION_PREFIX):]
+        session = self._session(call.message.chat.id)
+        if not session.apply_action(action):
+            self._answer_callback(call)
+            return
+        self._answer_callback(call, messages.PANEL_TOASTS.get(action, "انجام شد"))
+        self._show_page(call, telegram_menu.action_page(action))
+
+    def on_menu_callback(self, call):
+        """``m:<page>`` opens a page; ``m:help``, ``m:clear`` and ``m:cancel`` are actions. Opening any of them ends a waiting input."""
+        if call.message is None or not _admitted(call.from_user.id, call.message.chat.id):
+            self._answer_callback(call)
+            return
+        chat_id = call.message.chat.id
+        target = call.data[len(telegram_menu.MENU_PREFIX):]
+        session = self._session(chat_id)
+        session.clear_pending()
+        if target in telegram_menu.PAGES:
+            self._answer_callback(call)
+            self._show_page(call, target)
+        elif target == "help":
+            self._answer_callback(call)
+            self.reply(call.message, messages.TG_HELP_TEXT)
+        elif target == "clear":
+            session.clear_history()
+            self._answer_callback(call, telegram_menu.HISTORY_CLEARED_TOAST)
+        elif target == "cancel":
+            self._answer_callback(call, telegram_menu.CANCEL_TEXT)
+            self._clear_buttons(chat_id, call.message.message_id)
+        else:
+            self._answer_callback(call)
+
+    def on_tool_callback(self, call):
+        """``t:<tool>``: ask for the text the tool needs, or run it at once."""
+        if call.message is None or not _admitted(call.from_user.id, call.message.chat.id):
+            self._answer_callback(call)
+            return
+        message, user_id = call.message, call.from_user.id
+        session = self._session(message.chat.id)
+        tool = call.data[len(telegram_menu.TOOL_PREFIX):]
+        session.clear_pending()
+        self._answer_callback(call)
+        if tool in telegram_menu.PROMPTS:
+            session.set_pending(tool)
+            self.reply(message, telegram_menu.PROMPTS[tool], escape=True, reply_markup=telegram_menu.cancel_keyboard())
+        elif tool == "quiz":
+            if self._within_limit(user_id, message):
+                self._send_quiz(message)
+        elif tool == "say_last":
+            if session.last_answer.strip():
+                self._say(message, session.last_answer, user_id)
+            else:
+                self.reply(message, telegram_menu.NO_LAST_ANSWER)
+        elif tool == "reminders":
+            self._remind(message, "reminders", "")
 
     @_authorized
     def on_help(self, message):
@@ -300,6 +335,7 @@ class TelegramApp:
         def handler(message):
             if not _admitted(message.from_user.id, message.chat.id):
                 return
+            _leave_input_mode(message)
             self._session(message.chat.id).apply_action(action)
             self.reply(message, messages.TG_ACTION_REPLIES[action])
         return handler
@@ -327,6 +363,10 @@ class TelegramApp:
     @_rate_limited
     def on_web(self, message):
         _, query = split_command(message.text)
+        self._web(message, query)
+
+    def _web(self, message, query):
+        """The rate limit is counted by the caller."""
         if not query:
             self.reply(message, "لطفاً عبارت مد نظر را بنویسید.")
             return
@@ -340,8 +380,12 @@ class TelegramApp:
     @_authorized
     def on_tool(self, message):
         cmd, arg = split_command(message.text)
+        self._run_tool(message, cmd, arg, message.from_user.id)
+
+    def _run_tool(self, message, cmd, arg, user_id):
+        """One of TOOLS, from its typed command or from a menu button."""
         # /wiki and /arxiv only call free public APIs, so they do not use the AI quota.
-        if is_metered_tool(cmd) and not self._within_limit(message.from_user.id, message):
+        if is_metered_tool(cmd) and not self._within_limit(user_id, message):
             return
         chat_id = message.chat.id
         self.bot.send_chat_action(chat_id, 'typing')
@@ -351,6 +395,9 @@ class TelegramApp:
     def on_reminder(self, message):
         """/remind, /reminders, /remind_del: no AI call, so they are free of the rate limit; the pending cap protects the store."""
         cmd, arg = split_command(message.text)
+        self._remind(message, cmd, arg)
+
+    def _remind(self, message, cmd, arg):
         self.reply(message, reminders.run_command(PLATFORM_TELEGRAM, message.chat.id, cmd, arg), escape=True)
 
     def send_reminder(self, chat_id, text):
@@ -367,12 +414,15 @@ class TelegramApp:
     def on_say(self, message):
         """/say text (or the last answer when bare): speak it as a voice message (OGG/Opus), or a WAV file without ffmpeg."""
         _, arg = split_command(message.text)
+        self._say(message, arg or self._session(message.chat.id).last_answer, message.from_user.id)
+
+    def _say(self, message, text, user_id):
+        """Speak ``text`` (typed command, last answer or menu input)."""
         chat_id = message.chat.id
-        text = arg or self._session(chat_id).last_answer
         if not text.strip():
             self.reply(message, messages.SAY_USAGE, escape=True)
             return
-        if not self._within_limit(message.from_user.id, message):
+        if not self._within_limit(user_id, message):
             return
         self.bot.send_chat_action(chat_id, 'record_voice')
         try:
@@ -564,6 +614,10 @@ class TelegramApp:
     @_authorized
     def on_text(self, message):
         session = self._session(message.chat.id)
+        waiting = session.take_pending()
+        if waiting:
+            self._run_pending(message, waiting)
+            return
         letter = quiz_service.parse_quiz_letter(message.text)
         if letter and quiz_service.has_active_quiz(session):
             result = quiz_service.grade_quiz(session, letter)
@@ -574,3 +628,16 @@ class TelegramApp:
         if not self._within_limit(message.from_user.id, message, self._chat_is_long(message.chat.id)):
             return
         self.answer(message, message.text)
+
+    def _run_pending(self, message, tool):
+        """The text that a menu button asked for has arrived: handle it exactly like the typed command (same limits)."""
+        text, user_id = (message.text or "").strip(), message.from_user.id
+        if tool in TOOLS:
+            self._run_tool(message, tool, text, user_id)
+        elif tool == "web":
+            if self._within_limit(user_id, message):
+                self._web(message, text)
+        elif tool == "say":
+            self._say(message, text, user_id)
+        elif tool in reminders.COMMANDS:
+            self._remind(message, tool, text)

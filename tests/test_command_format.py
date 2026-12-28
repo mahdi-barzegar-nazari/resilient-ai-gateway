@@ -91,11 +91,12 @@ class WholeProjectTests(unittest.TestCase):
 
     def test_telegram_commands_are_copyable_and_bale_ones_are_plain(self):
         self.assertIn("• فوق‌سریع Qwen:\n<code>/fast</code>", messages.TG_HELP_TEXT)
-        self.assertIn("<code>/remind فردا 9:00 متن</code>", telegram_handler.welcome_text(Session()))
+        self.assertIn("<code>/remind فردا 9:00 متن</code>", messages.TG_HELP_TEXT)
+        self.assertIn("<code>/menu</code>", telegram_handler.welcome_text(Session()))
         self.assertIn("• فوق‌سریع Qwen:\n/fast", bale_handler.welcome_text(Session()))
         self.assertNotIn("<code>", bale_handler.welcome_text(Session()))
-        self.assertNotIn("/panel", bale_handler.welcome_text(Session()))
-        self.assertIn("/panel", telegram_handler.welcome_text(Session()))
+        self.assertNotIn("/menu", bale_handler.welcome_text(Session()))
+        self.assertIn("/menu", messages.TG_HELP_TEXT)
 
 
 if __name__ == "__main__":

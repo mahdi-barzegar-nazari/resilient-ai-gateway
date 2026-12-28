@@ -57,21 +57,15 @@ class WiringTests(TelegramTestCase):
 
 
 class PanelTests(TelegramTestCase):
-    def test_start_shows_state_and_a_complete_keyboard(self):
+    def test_start_shows_a_short_state_and_the_five_main_buttons(self):
         self.app.on_start(tg_message(text="/start"))
         text = self.replies()[0]
         self.assertIn("❌ خاموش", text)  # memory is OFF by default
+        self.assertNotIn("/arxiv_full", text)  # the full command list lives under the help button
         markup = self.rec.of("reply_to")[0][2]["reply_markup"]
         self.assertEqual(
             [b.callback_data for b in self.buttons(markup)],
-            ["cmd:fast", "cmd:smart", "cmd:gemini", "cmd:memory_on", "cmd:memory_off",
-             "cmd:exam_on", "cmd:exam_off", "cmd:long_on", "cmd:long_off", "cmd:tag_on", "cmd:tag_off",
-             "cmd:voice_on", "cmd:voice_off"],
-        )
-        marked = [b.text for b in self.buttons(markup) if b.text.startswith("✅")]
-        self.assertEqual(
-            marked,
-            ["✅ ⚡️ سریع", "✅ 💾 حافظه خاموش", "✅ 🎯 آزمون خاموش", "✅ 📜 بلند خاموش", "✅ 🧠 برچسب مدل خاموش", "✅ 🔊 پاسخ صوتی خاموش"],
+            ["m:model", "m:set", "m:tools", "m:rem", "m:help"],
         )
         self.assertTrue(all(len(b.callback_data) <= 64 for b in self.buttons(markup)))
 
@@ -82,14 +76,15 @@ class PanelTests(TelegramTestCase):
         self.app.on_start(tg_message(text="/panel"))
         self.assertEqual(len(self.replies()), 1)
 
-    def test_button_press_updates_state_toast_and_message(self):
+    def test_toggle_press_updates_state_toast_and_redraws_the_settings_page(self):
         self.app.on_panel_callback(tg_call("cmd:memory_on"))
         self.assertTrue(self.session().memory_on)
         self.assertEqual([c[0] for c in self.rec.calls], ["answer_callback_query", "edit_message_text"])
         self.assertEqual(self.rec.of("answer_callback_query")[0][1][1], messages.PANEL_TOASTS["memory_on"])
         edit = self.rec.of("edit_message_text")[0]
-        self.assertIn("✅ روشن", edit[1][0])
-        self.assertTrue(self.buttons(edit[2]["reply_markup"])[3].text.startswith("✅"))
+        buttons = self.buttons(edit[2]["reply_markup"])
+        self.assertEqual(buttons[0].text, "✅ 💾 حافظه")
+        self.assertEqual(buttons[0].callback_data, "cmd:memory_off")  # one button: the next press switches it off
 
     def test_every_action_button_works(self):
         for action, check in (("smart", lambda s: s.model == config.MODEL_SMART),
@@ -149,7 +144,7 @@ class PanelTests(TelegramTestCase):
         self.assertEqual(s.history, [])
         self.app.on_help(tg_message(text="/help"))
         help_text = "".join(self.replies())
-        for command in ("/arxiv_full", "/quiz_stop", "/panel", "/debug"):
+        for command in ("/arxiv_full", "/quiz_stop", "/menu", "/debug"):
             self.assertIn(command, help_text)
 
 

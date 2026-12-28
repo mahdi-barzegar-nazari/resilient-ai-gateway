@@ -102,6 +102,10 @@ def install_telebot_stub():
             self.keyboard.append(list(buttons))
             return self
 
+    class BotCommand:
+        def __init__(self, command, description):
+            self.command, self.description = command, description
+
     class TeleBot:
         def __init__(self, token, **kwargs):
             self.token = token
@@ -130,6 +134,7 @@ def install_telebot_stub():
         download_file = _no_network("download_file")
         send_voice = _no_network("send_voice")
         send_document = _no_network("send_document")
+        set_my_commands = _no_network("set_my_commands")
         infinity_polling = _no_network("infinity_polling")
 
     apihelper = pytypes.ModuleType("telebot.apihelper")
@@ -137,6 +142,7 @@ def install_telebot_stub():
     types_module = pytypes.ModuleType("telebot.types")
     types_module.InlineKeyboardMarkup = InlineKeyboardMarkup
     types_module.InlineKeyboardButton = InlineKeyboardButton
+    types_module.BotCommand = BotCommand
     module = pytypes.ModuleType("telebot")
     module.TeleBot = TeleBot
     module.apihelper = apihelper

@@ -72,8 +72,8 @@ HELP_SECTIONS = (
         _item("پاکسازی سابقه مکالمه", "/clear"),
         _item("نمایش شناسه‌ی عددی شما (برای فهرست دسترسی)", "/id"),
     )),
-    ("پنل دکمه‌ای (فقط تلگرام)", (
-        _item("نمایش پنل دسترسی سریع با دکمه‌های شیشه‌ای", "/panel", telegram_only=True),
+    ("منوی دکمه‌ای (فقط تلگرام)", (
+        _item("منوی اصلی با دکمه‌های مدل، تنظیمات، ابزارها و یادآورها", "/menu", telegram_only=True),
     )),
 )
 
@@ -114,6 +114,18 @@ def command_list(telegram):
 
 
 TG_HELP_TEXT = help_text()
+
+# The official command menu of Telegram (the "/" button next to the text box): the few commands used most.
+BOT_COMMANDS = (
+    ("menu", "منوی دکمه‌ای (مدل، تنظیمات، ابزارها)"),
+    ("help", "راهنمای کامل دستورها"),
+    ("tr", "ترجمه‌ی متن"),
+    ("remind", "ساخت یادآور"),
+    ("reminders", "فهرست یادآورها"),
+    ("quiz", "آزمون واژگان و گرامر"),
+    ("say", "خواندن متن با صدا"),
+    ("clear", "پاک کردن سابقه‌ی گفتگو"),
+)
 
 TG_ACTION_REPLIES = {
     "fast": "⚡️ <b>مدل فوق‌سریع Qwen فعال شد.</b>",

@@ -75,7 +75,7 @@ The codebase is layered (`bot → core → services → utils`), every behaviour
 | `/debug` (error → root cause → fixed code) | ✅ | ✅ | Dedicated prompt, long-output mode |
 | `/quiz` multiple-choice trainer with adaptive difficulty | ✅ buttons or typing | ✅ typing | LLM with a strict JSON contract |
 | Exam mode (single-line answer-sheet output) | ✅ | ✅ | Dedicated prompt + low temperature |
-| Inline-keyboard control panel | ✅ | — | Telegram only |
+| Two-level inline menu (model, settings, tools, reminders) and "/" command menu | ✅ | — | Telegram only |
 | Allow-list access control | ✅ | ✅ | `ALLOWED_USERS` |
 | Per-user rate limit (sliding window, long mode weighted, exempt ids) | ✅ | ✅ | `core/ratelimit.py` |
 | Output-token caps per mode on Groq and Gemini | ✅ | ✅ | `services/ai_router.py` |
@@ -152,7 +152,8 @@ mock a call fails loudly instead of hanging. CI runs the suite on Python 3.10 �
 ├── main.py                    # entry point: threads + wiring
 ├── config.py                  # environment, model names, limits
 ├── bot/
-│   ├── telegram_handler.py    # TelegramApp: handlers, inline keyboards, rendering
+│   ├── telegram_handler.py    # TelegramApp: handlers, rendering
+│   ├── telegram_menu.py       # Telegram button menu: pages, keyboards, tool prompts
 │   ├── bale_handler.py        # BaleApp: polling client, media, routing
 │   └── messages.py            # user-facing texts
 ├── core/
@@ -382,7 +383,7 @@ failover takes over, and the key pool does not rotate keys on it because every o
 
 | Command | What it does |
 |---|---|
-| `/start`, `/panel`, `/menu` | Welcome + quick-access inline keyboard (Telegram) |
+| `/start`, `/menu` (`/panel`) | Short welcome + two-level button menu: model, settings, tools, reminders, help (Telegram) |
 | `/fast` `/smart` `/gemini` | Choose the engine |
 | `/memory_on` `/memory_off` `/clear` | Conversation memory (off by default) |
 | `/exam_on` `/exam_off` | Single-line "answer sheet" output for language tests |

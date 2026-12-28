@@ -4,6 +4,7 @@ A session is addressed by ``(platform, chat_id)``: the same numeric chat id on T
 and on Bale never collides. State lives in memory only, so it is reset on restart.
 """
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import List, Optional
 
@@ -11,6 +12,8 @@ import config
 
 PLATFORM_TELEGRAM = "tg"
 PLATFORM_BALE = "bale"
+
+PENDING_TTL_SECONDS = 300   # how long the bot waits for the text a menu button asked for
 
 SETTING_ACTIONS = (
     "fast", "smart", "gemini",
@@ -34,6 +37,8 @@ class Session:
     history: List[dict] = field(default_factory=list)
     quiz: Optional[dict] = None          # the question currently waiting for an answer
     quiz_stats: Optional[dict] = None    # score, topic, recent questions
+    pending_tool: str = ""               # a menu button was pressed: the next plain text is that tool's input (Telegram menu)
+    pending_until: float = 0.0           # time.monotonic() deadline of ``pending_tool``
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def apply_action(self, action):
@@ -68,6 +73,21 @@ class Session:
         else:
             return False
         return True
+
+    def set_pending(self, tool):
+        """Make the next plain-text message the input of ``tool``; it expires after PENDING_TTL_SECONDS."""
+        self.pending_tool = tool
+        self.pending_until = time.monotonic() + PENDING_TTL_SECONDS
+
+    def take_pending(self):
+        """The tool waiting for input, or "" when none (or it expired). Either way the waiting state is cleared."""
+        tool = self.pending_tool if time.monotonic() <= self.pending_until else ""
+        self.clear_pending()
+        return tool
+
+    def clear_pending(self):
+        self.pending_tool = ""
+        self.pending_until = 0.0
 
     def remember(self, user_text, answer):
         """Append one exchange and keep only the most recent messages."""
