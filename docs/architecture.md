@@ -313,7 +313,8 @@ The suite uses the standard library only (`unittest`) and runs in well under a s
 | `test_web_service.py` | 75 | Search heuristics and skip rules, query building, TTL cache, result sources and their formatting, URL extraction, link prompt budget, `/read` |
 | `test_long_cost.py` | 53 | Weighted rate limit: slots, boundary, clamping, `retry_after`, notice once per window, concurrency; long mode, exam mode, commands and free actions on both platforms |
 | `test_telegram_handler.py` | 52 | Wiring, panel, reply rendering with plain-text fallback, documents, voice, photos |
-| `test_telegram_menu.py` | 31 | Two-level menu pages, toggle buttons, tool buttons and the "send me the text" state, command menu |
+| `test_menu.py` | 31 | Two-level menu pages, toggle buttons, tool buttons and the "send me the text" state, command menu (Telegram) |
+| `test_bale_menu.py` | 27 | The same menu on Bale: callbacks, edits with fallbacks, tool flow, transport payloads |
 | `test_ratelimit_adapters.py` | 50 | The rate limit on both platforms with the same scenarios: boundary, expiry, notice once per window, isolation, what is counted and what is free, disabled mode, allow-list first |
 | `test_key_rotation.py` | 46 | Rotation at every call site: Groq chat and Whisper, Gemini text/image/PDF, `/arxiv_full`, Tavily; cross-provider failover |
 | `test_ratelimit.py` | 46 | The limiter itself: boundary, sliding window, user and platform isolation, disabled mode, notices, cleanup, concurrency, `RATE_LIMIT_*` settings |

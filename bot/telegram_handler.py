@@ -14,7 +14,7 @@ from telebot.apihelper import ApiTelegramException
 from telebot.types import BotCommand, InlineKeyboardMarkup, InlineKeyboardButton
 
 import config
-from bot import messages, telegram_menu
+from bot import menu, messages
 from core import admin, bans, stats
 from core import reminders
 from core.errors import ToolError
@@ -101,7 +101,7 @@ def quiz_next_keyboard():
     return kb
 
 
-welcome_text = telegram_menu.welcome_text
+welcome_text = menu.welcome_text
 
 
 class TelegramApp:
@@ -127,11 +127,11 @@ class TelegramApp:
         b.message_handler(commands=['admin'])(self.on_admin)
         b.message_handler(commands=['id'])(self.on_id)
         b.message_handler(commands=['start', 'panel', 'menu'])(self.on_start)
-        b.callback_query_handler(func=lambda call: bool(call.data) and call.data.startswith(telegram_menu.ACTION_PREFIX))(
+        b.callback_query_handler(func=lambda call: bool(call.data) and call.data.startswith(menu.ACTION_PREFIX))(
             self.on_panel_callback)
-        b.callback_query_handler(func=lambda call: bool(call.data) and call.data.startswith(telegram_menu.MENU_PREFIX))(
+        b.callback_query_handler(func=lambda call: bool(call.data) and call.data.startswith(menu.MENU_PREFIX))(
             self.on_menu_callback)
-        b.callback_query_handler(func=lambda call: bool(call.data) and call.data.startswith(telegram_menu.TOOL_PREFIX))(
+        b.callback_query_handler(func=lambda call: bool(call.data) and call.data.startswith(menu.TOOL_PREFIX))(
             self.on_tool_callback)
         b.message_handler(commands=['help'])(self.on_help)
         for action in SETTING_ACTIONS:
@@ -250,12 +250,12 @@ class TelegramApp:
     # ------------------------------------------------------------ start / panel / help / settings
     @_authorized
     def on_start(self, message):
-        text, markup = telegram_menu.page(telegram_menu.PAGE_MAIN, self._session(message.chat.id))
+        text, markup = menu.page(menu.PAGE_MAIN, self._session(message.chat.id))
         self.reply(message, text, reply_markup=markup)
 
     def _show_page(self, call, page_name):
         """Edit the menu message in place into another page."""
-        text, markup = telegram_menu.page(page_name, self._session(call.message.chat.id))
+        text, markup = menu.page(page_name, self._session(call.message.chat.id))
         try:
             self.bot.edit_message_text(
                 to_telegram_html(text), call.message.chat.id, call.message.message_id, parse_mode='HTML', reply_markup=markup
@@ -270,13 +270,13 @@ class TelegramApp:
         if call.message is None or not _admitted(call.from_user.id, call.message.chat.id):
             self._answer_callback(call)
             return
-        action = call.data[len(telegram_menu.ACTION_PREFIX):]
+        action = call.data[len(menu.ACTION_PREFIX):]
         session = self._session(call.message.chat.id)
         if not session.apply_action(action):
             self._answer_callback(call)
             return
         self._answer_callback(call, messages.PANEL_TOASTS.get(action, "انجام شد"))
-        self._show_page(call, telegram_menu.action_page(action))
+        self._show_page(call, menu.action_page(action))
 
     def on_menu_callback(self, call):
         """``m:<page>`` opens a page; ``m:help``, ``m:clear`` and ``m:cancel`` are actions. Opening any of them ends a waiting input."""
@@ -284,10 +284,10 @@ class TelegramApp:
             self._answer_callback(call)
             return
         chat_id = call.message.chat.id
-        target = call.data[len(telegram_menu.MENU_PREFIX):]
+        target = call.data[len(menu.MENU_PREFIX):]
         session = self._session(chat_id)
         session.clear_pending()
-        if target in telegram_menu.PAGES:
+        if target in menu.PAGES:
             self._answer_callback(call)
             self._show_page(call, target)
         elif target == "help":
@@ -295,9 +295,9 @@ class TelegramApp:
             self.reply(call.message, messages.TG_HELP_TEXT)
         elif target == "clear":
             session.clear_history()
-            self._answer_callback(call, telegram_menu.HISTORY_CLEARED_TOAST)
+            self._answer_callback(call, menu.HISTORY_CLEARED_TOAST)
         elif target == "cancel":
-            self._answer_callback(call, telegram_menu.CANCEL_TEXT)
+            self._answer_callback(call, menu.CANCEL_TEXT)
             self._clear_buttons(chat_id, call.message.message_id)
         else:
             self._answer_callback(call)
@@ -309,12 +309,12 @@ class TelegramApp:
             return
         message, user_id = call.message, call.from_user.id
         session = self._session(message.chat.id)
-        tool = call.data[len(telegram_menu.TOOL_PREFIX):]
+        tool = call.data[len(menu.TOOL_PREFIX):]
         session.clear_pending()
         self._answer_callback(call)
-        if tool in telegram_menu.PROMPTS:
+        if tool in menu.PROMPTS:
             session.set_pending(tool)
-            self.reply(message, telegram_menu.PROMPTS[tool], escape=True, reply_markup=telegram_menu.cancel_keyboard())
+            self.reply(message, menu.PROMPTS[tool], escape=True, reply_markup=menu.cancel_keyboard())
         elif tool == "quiz":
             if self._within_limit(user_id, message):
                 self._send_quiz(message)
@@ -322,7 +322,7 @@ class TelegramApp:
             if session.last_answer.strip():
                 self._say(message, session.last_answer, user_id)
             else:
-                self.reply(message, telegram_menu.NO_LAST_ANSWER)
+                self.reply(message, menu.NO_LAST_ANSWER)
         elif tool == "reminders":
             self._remind(message, "reminders", "")
 

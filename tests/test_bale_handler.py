@@ -26,7 +26,7 @@ class BaleTestCase(BaseTestCase):
         super().setUp()
         self.app = bh.BaleApp(config.BALE_BOT_TOKEN)
         self.sent = []
-        p = mock.patch.object(self.app, "send", lambda chat_id, text: self.sent.append((chat_id, text)))
+        p = mock.patch.object(self.app, "send", lambda chat_id, text, reply_markup=None: self.sent.append((chat_id, text)) or True)
         p.start()
         self.addCleanup(p.stop)
 
@@ -104,13 +104,21 @@ class MessageRoutingTests(BaleTestCase):
             self.app.handle_message(message(chat=61, user=999, text="hello"))
         answer.assert_called_once()
 
-    def test_start_lists_state_and_every_tool(self):
+    def test_start_shows_the_short_welcome_and_help_lists_every_tool(self):
         self.app.handle_message(message(text="/start"))
-        welcome = self.texts()[0]
-        self.assertIn("❌ خاموش", welcome)  # memory defaults to OFF
-        for command in ("/quiz", "/arxiv_full", "/debug", "/read", "/wiki", "PDF"):
-            self.assertIn(command, welcome)
+        self.assertIn("❌ خاموش", self.texts()[0])  # memory defaults to OFF
+        self.assertNotIn("/arxiv_full", self.texts()[0])
+        self.app.handle_message(message(text="/help"))
+        for command in ("/quiz", "/arxiv_full", "/debug", "/read", "/wiki", "PDF", "/menu"):
+            self.assertIn(command, self.texts()[1])
         self.assertFalse(self.session().memory_on)
+
+    def test_the_full_welcome_is_the_fallback_when_bale_refuses_the_buttons(self):
+        with mock.patch.object(self.app, "send", side_effect=lambda chat, text, reply_markup=None: self.sent.append((chat, text)) or False):
+            self.app.handle_message(message(text="/start"))
+        self.assertEqual(len(self.sent), 2)
+        for command in ("/quiz", "/arxiv_full", "/debug", "/read", "/wiki", "PDF"):
+            self.assertIn(command, self.texts()[1])
 
     def test_settings_commands(self):
         for action in ("fast", "smart", "gemini", "exam_on", "exam_off", "long_on", "long_off",

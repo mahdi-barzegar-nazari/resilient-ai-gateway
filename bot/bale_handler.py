@@ -6,11 +6,13 @@ module talks to it directly with ``requests`` and runs its own long-polling loop
 """
 import logging
 import time
+from collections import OrderedDict
+import json
 
 import requests
 
 import config
-from bot import messages
+from bot import menu, messages
 from core import admin, bans, reminders, stats
 from core.errors import ToolError
 from core.pipeline import run_chat
@@ -68,21 +70,51 @@ class BaleApp:
         self.token = token
         self.base_url = f"{config.BALE_API_BASE}/bot{token}"
         self.offset = 0
+        self._shown = OrderedDict()   # (chat, message) -> what a menu message shows now, to skip edits that change nothing
 
     # ------------------------------------------------------------ transport
-    def send(self, chat_id, text):
-        """Send a message; long texts are split into several consecutive messages."""
+    @staticmethod
+    def _accepted(resp):
+        """True when Bale answered 200 with ``ok`` (a refused button or edit comes back as an error answer)."""
+        try:
+            return resp.status_code == 200 and bool(resp.json().get("ok", True))
+        except Exception:
+            return False
+
+    def send(self, chat_id, text, reply_markup=None):
+        """Send a message; long texts are split into several consecutive messages.
+
+        ``reply_markup`` (an inline keyboard) goes on the last message. With a keyboard the result tells whether Bale accepted
+        it; without one the result is always True, as sending never failed loudly.
+        """
         if not text or not text.strip():
             text = messages.NO_RESPONSE
         chunks = split_message(text, config.BALE_CHUNK_SIZE)
+        accepted = True
         for index, chunk in enumerate(chunks):
+            payload = {"chat_id": chat_id, "text": chunk}
+            with_markup = reply_markup is not None and index == len(chunks) - 1
+            if with_markup:
+                payload["reply_markup"] = reply_markup
             try:
-                requests.post(f"{self.base_url}/sendMessage", json={"chat_id": chat_id, "text": chunk}, timeout=10)
+                resp = requests.post(f"{self.base_url}/sendMessage", json=payload, timeout=10)
+                if with_markup:
+                    accepted = self._accepted(resp)
             except Exception as e:
                 log.error("Bale send error: %s", short_err(e))
                 stats.record_error("bale-send", e)
+                accepted = False
             if index < len(chunks) - 1:
                 time.sleep(0.4)
+        return accepted
+
+    def _call(self, method, payload):
+        """One Bot API call whose failure only matters to the caller (menu edits, callback answers). True when accepted."""
+        try:
+            return self._accepted(requests.post(f"{self.base_url}/{method}", json=payload, timeout=10))
+        except Exception as e:
+            log.warning("Bale %s error: %s", method, short_err(e))
+            return False
 
     def send_reminder(self, chat_id, text):
         """Delivery of a due reminder (called from the reminder thread). Unlike ``send`` it raises, so a failure is retried."""
@@ -337,6 +369,8 @@ class BaleApp:
             return
 
         session = self._session(chat_id)
+        if not user_text or user_text.startswith("/"):
+            session.clear_pending()   # a command or a file ends the "send me the text" state of a menu button
 
         # Media (only when the message carries no text)
         if not user_text and voice:
@@ -350,8 +384,11 @@ class BaleApp:
             return
 
         # Settings commands (Bale matches them exactly, without arguments)
-        if user_text == '/start':
-            self.send(chat_id, welcome_text(session))
+        if user_text in ('/start', '/menu', '/panel'):
+            self.send_menu(chat_id, menu.PAGE_MAIN, session)
+            return
+        if user_text == '/help':
+            self.send(chat_id, messages.BALE_HELP_TEXT)
             return
         if user_text == '/clear':
             session.clear_history()
@@ -363,6 +400,11 @@ class BaleApp:
             self.send(chat_id, messages.BALE_ACTION_REPLIES[action])
             return
 
+        waiting = session.take_pending() if not user_text.startswith("/") else ""
+        if waiting:
+            self.run_pending(chat_id, from_user_id, waiting, user_text)
+            return
+
         if self.handle_tools(chat_id, user_text, from_user_id):
             return
 
@@ -370,6 +412,108 @@ class BaleApp:
         if not self._within_limit(chat_id, from_user_id, self._chat_is_long(chat_id)):
             return
         self.answer(chat_id, user_text)
+
+    # ------------------------------------------------------------ button menu
+    def send_menu(self, chat_id, page_name, session):
+        """Send a menu page with its buttons. If Bale refuses the buttons, send the old text list so nobody is left without commands."""
+        text, markup = menu.bale_page(page_name, session)
+        if not self.send(chat_id, text, reply_markup=markup):
+            self.send(chat_id, welcome_text(session))
+
+    def _remember_shown(self, key, shown):
+        self._shown[key] = shown
+        self._shown.move_to_end(key)
+        while len(self._shown) > 200:
+            self._shown.popitem(last=False)
+
+    def show_page(self, chat_id, message_id, page_name, session):
+        """Turn the menu message into another page; when Bale cannot edit it, send the page as a new message."""
+        text, markup = menu.bale_page(page_name, session)
+        shown = (text, json.dumps(markup, sort_keys=True))
+        key = (chat_id, message_id)
+        if message_id is not None and self._shown.get(key) == shown:
+            return   # the same text and buttons are already there (pressing the active option)
+        payload = {"chat_id": chat_id, "message_id": message_id, "text": text, "reply_markup": markup}
+        if message_id is not None and self._call("editMessageText", payload):
+            self._remember_shown(key, shown)
+        else:
+            self.send(chat_id, text, reply_markup=markup)
+
+    def _answer_callback(self, callback_id, text=None):
+        payload = {"callback_query_id": callback_id}
+        if text:
+            payload["text"] = text
+        self._call("answerCallbackQuery", payload)
+
+    def handle_callback(self, cb):
+        """A pressed button: ``cmd:`` model and setting toggles, ``m:`` pages and actions, ``t:`` tools."""
+        message = cb.get("message") or {}
+        chat_id = (message.get("chat") or {}).get("id")
+        user_id = (cb.get("from") or {}).get("id", chat_id)
+        message_id = message.get("message_id")
+        data = cb.get("data") or ""
+        callback_id = cb.get("id")
+        if not chat_id or not data or not callback_id:
+            return
+        # Same gates as a message: the allow-list, then the ban list; a refused press is dropped silently.
+        if not is_authorized_bale(user_id, chat_id) or bans.is_banned(PLATFORM_BALE, user_id):
+            self._answer_callback(callback_id)
+            return
+        stats.touch(PLATFORM_BALE, user_id, chat_id)
+        session = self._session(chat_id)
+        session.clear_pending()
+
+        if data.startswith(menu.ACTION_PREFIX):
+            action = data[len(menu.ACTION_PREFIX):]
+            if session.apply_action(action):
+                self._answer_callback(callback_id, messages.PANEL_TOASTS.get(action, "انجام شد"))
+                self.show_page(chat_id, message_id, menu.action_page(action), session)
+            else:
+                self._answer_callback(callback_id)
+        elif data.startswith(menu.MENU_PREFIX):
+            self._menu_press(callback_id, chat_id, message_id, data[len(menu.MENU_PREFIX):], session)
+        elif data.startswith(menu.TOOL_PREFIX):
+            self._answer_callback(callback_id)
+            self._tool_press(chat_id, user_id, data[len(menu.TOOL_PREFIX):], session)
+        else:
+            self._answer_callback(callback_id)
+
+    def _menu_press(self, callback_id, chat_id, message_id, target, session):
+        if target in menu.PAGES:
+            self._answer_callback(callback_id)
+            self.show_page(chat_id, message_id, target, session)
+        elif target == "help":
+            self._answer_callback(callback_id)
+            self.send(chat_id, messages.BALE_HELP_TEXT)
+        elif target == "clear":
+            session.clear_history()
+            self._answer_callback(callback_id, menu.HISTORY_CLEARED_TOAST)
+        elif target == "cancel":
+            self._answer_callback(callback_id, menu.CANCEL_TEXT)
+            if message_id is not None:   # best effort: take the cancel button off the prompt
+                self._call("editMessageReplyMarkup", {"chat_id": chat_id, "message_id": message_id, "reply_markup": {"inline_keyboard": []}})
+        else:
+            self._answer_callback(callback_id)
+
+    def _tool_press(self, chat_id, user_id, tool, session):
+        if tool in menu.PROMPTS and tool not in menu.TELEGRAM_ONLY_TOOLS:
+            session.set_pending(tool)
+            self.send(chat_id, menu.plain(menu.PROMPTS[tool]), reply_markup=menu.to_bale(menu.cancel_rows()))
+        elif tool == "quiz":
+            self.handle_tools(chat_id, "/quiz", user_id)
+        elif tool == "say_last":
+            if session.last_answer.strip():
+                self.handle_tools(chat_id, "/say", user_id)
+            else:
+                self.send(chat_id, menu.NO_LAST_ANSWER)
+        elif tool == "reminders":
+            self.handle_tools(chat_id, "/reminders", user_id)
+
+    def run_pending(self, chat_id, user_id, tool, text):
+        """The text a menu button asked for has arrived: run it as the typed command (same limits, same code)."""
+        text = text.strip()
+        if tool in TOOLS or tool in reminders.COMMANDS or tool == "say":
+            self.handle_tools(chat_id, f"/{tool} {text}", user_id)
 
     # ------------------------------------------------------------ polling
     def poll_once(self):
@@ -384,7 +528,10 @@ class BaleApp:
         for update in resp.json().get("result", []):
             self.offset = update["update_id"] + 1
             try:
-                self.handle_message(update.get("message") or {})
+                if update.get("callback_query"):
+                    self.handle_callback(update["callback_query"])
+                else:
+                    self.handle_message(update.get("message") or {})
             except Exception as e:
                 log.error("Bale message error: %s", short_err(e))
                 stats.record_error("bale", e)

@@ -108,6 +108,10 @@ class BaleDriver:
 
     platform = PLATFORM_BALE
 
+    def _record_send(self, chat_id, text, reply_markup=None):
+        self.sent.append((chat_id, text))
+        return True
+
     def build_app(self):
         self.app = bh.BaleApp(config.BALE_BOT_TOKEN)
         self.sent, self.download_calls = [], []
@@ -116,7 +120,7 @@ class BaleDriver:
             self.download_calls.append(file_id)
             return b"%PDF-1.4 content", "docs/file_1.pdf"
 
-        self.start_patch(mock.patch.object(self.app, "send", lambda chat_id, text: self.sent.append((chat_id, text))))
+        self.start_patch(mock.patch.object(self.app, "send", self._record_send))
         self.start_patch(mock.patch.object(self.app, "download", download))
         self.patch_provider(bh, "run_chat", "chat", "answer")
         self.patch_provider(bh, "transcribe_audio", "stt", "سلام")

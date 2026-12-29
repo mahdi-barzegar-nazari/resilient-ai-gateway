@@ -95,7 +95,8 @@ class WholeProjectTests(unittest.TestCase):
         self.assertIn("<code>/menu</code>", telegram_handler.welcome_text(Session()))
         self.assertIn("• فوق‌سریع Qwen:\n/fast", bale_handler.welcome_text(Session()))
         self.assertNotIn("<code>", bale_handler.welcome_text(Session()))
-        self.assertNotIn("/menu", bale_handler.welcome_text(Session()))
+        self.assertIn("• منوی اصلی با دکمه‌های مدل، تنظیمات، ابزارها و یادآورها:\n/menu", bale_handler.welcome_text(Session()))
+        self.assertNotIn("<code>", bale_handler.messages.BALE_HELP_TEXT)
         self.assertIn("/menu", messages.TG_HELP_TEXT)
 
 
