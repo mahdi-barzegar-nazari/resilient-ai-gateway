@@ -37,6 +37,7 @@ class Session:
     history: List[dict] = field(default_factory=list)
     quiz: Optional[dict] = None          # the question currently waiting for an answer
     quiz_stats: Optional[dict] = None    # score, topic, recent questions
+    bridge_on: bool = False              # bridge mode: what this chat sends goes to the linked chat of the other platform, not to the AI
     pending_tool: str = ""               # a menu button was pressed: the next plain text is that tool's input (Telegram menu)
     pending_until: float = 0.0           # time.monotonic() deadline of ``pending_tool``
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)

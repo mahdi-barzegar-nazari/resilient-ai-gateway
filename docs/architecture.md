@@ -85,6 +85,8 @@ Routing rules, all in `services/ai_router.py`:
 
 `/say` is not a `TOOLS` entry because its answer is a file, not text: both adapters call `services/tts_service.py` (`make_voice`: clean and cut the text, Gemini TTS through the audio-aware `clients.gemini_audio`, then OGG/Opus via ffmpeg when one can be found, else the WAV) and upload the result themselves (`sendVoice`, falling back to `sendDocument`). Providers: `ai_router.process_ai_query` builds one failover chain from the configured providers, in order: the user's chosen one, the other main one, then the optional third (`clients.fallback_chat`, an OpenAI-compatible HTTP API reached with `requests` and the same `KeyPool` rotation). The first success wins; a provider after the first adds its failover note; each hop is counted in the stats (`groq→gemini`, `gemini→fallback`). Images and PDFs stay Gemini-only.
 
+Bridge: `services/bridge_store.py` (links in Supabase or memory), `core/bridge.py` (`BridgeService`: one-time codes, links, quotas; adapters register a delivery function per platform and `relay` passes an `Item` to the partner chat), `bot/bridge_commands.py` (texts shared by both adapters). `main.py` registers `send_bridge` of each adapter. See `docs/bridge.md`.
+
 Reminders: `services/reminder_time.py` (reading and showing times, Jalali conversion, pure), `services/reminder_store.py` (Supabase over REST, or memory), `core/reminders.py` (`ReminderService`: write-through changes, an in-memory copy of the waiting reminders, a daemon thread that delivers what is due and moves repeating ones to their next occurrence, the three commands). `main.py` registers each adapter's `send_reminder` and starts the thread. See `docs/reminders.md`.
 
 `/voice_on` (`Session.voice_replies`) makes both adapters call `tts_service.reply_voice(session, reply)` after the text answer is sent; it never raises. A bare `/say` reads `Session.last_answer`, which `run_chat` sets after every answer.
@@ -314,6 +316,8 @@ The suite uses the standard library only (`unittest`) and runs in well under a s
 | `test_long_cost.py` | 53 | Weighted rate limit: slots, boundary, clamping, `retry_after`, notice once per window, concurrency; long mode, exam mode, commands and free actions on both platforms |
 | `test_telegram_handler.py` | 52 | Wiring, panel, reply rendering with plain-text fallback, documents, voice, photos |
 | `test_menu.py` | 31 | Two-level menu pages, toggle buttons, tool buttons and the "send me the text" state, command menu (Telegram) |
+| `test_bridge_core.py` | 32 | Link codes, throttling, links and stores, relaying, quotas, safe errors |
+| `test_bridge_adapters.py` | 42 | Linking through both bots, bridge mode both ways, size limit, menu page, Bale upload transport |
 | `test_bale_menu.py` | 27 | The same menu on Bale: callbacks, edits with fallbacks, tool flow, transport payloads |
 | `test_ratelimit_adapters.py` | 50 | The rate limit on both platforms with the same scenarios: boundary, expiry, notice once per window, isolation, what is counted and what is free, disabled mode, allow-list first |
 | `test_key_rotation.py` | 46 | Rotation at every call site: Groq chat and Whisper, Gemini text/image/PDF, `/arxiv_full`, Tavily; cross-provider failover |

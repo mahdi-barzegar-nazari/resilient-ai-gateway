@@ -203,6 +203,14 @@ REMINDER_MAX_CHARS = _env_number("REMINDER_MAX_CHARS", 500, int, 20)     # longe
 REMINDER_KEEPALIVE_HOURS = _env_number("REMINDER_KEEPALIVE_HOURS", 12.0, float, 0)
 REMINDER_CHECK_SECONDS = _env_number("REMINDER_CHECK_SECONDS", 20.0, float, 1)  # how often due reminders are looked for
 
+# Telegram <-> Bale bridge (/bridge): a file or text sent to one bot is passed to the linked chat of the other. Active only when both
+# bot tokens are set. Both Bot APIs let a bot download at most 20 MB, so that is the ceiling of one file.
+BRIDGE_ENABLED = _env_bool("BRIDGE_ENABLED", True)
+BRIDGE_MAX_BYTES = _env_number("BRIDGE_MAX_BYTES", 20 * 1024 * 1024, int, 1024)    # largest file passed over
+BRIDGE_DAILY_FILES = _env_number("BRIDGE_DAILY_FILES", 200, int, 0)               # files per chat and day (UTC); 0 = no cap
+BRIDGE_CODE_TTL_SECONDS = _env_number("BRIDGE_CODE_TTL_SECONDS", 900, int, 60)    # how long a link code works
+BRIDGE_CODE_ATTEMPTS = _env_number("BRIDGE_CODE_ATTEMPTS", 5, int, 1)             # wrong codes per chat in one code lifetime
+
 
 # ---------------------------------------------------------------- third provider (last resort)
 # FALLBACK_BASE_URL must be https (the key travels with every request). MODEL_FALLBACK defaults to OpenRouter's free router,

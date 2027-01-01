@@ -12,8 +12,9 @@ import json
 import requests
 
 import config
-from bot import menu, messages
-from core import admin, bans, reminders, stats
+from bot import bridge_commands, menu, messages
+from core import admin, bans, bridge, reminders, stats
+from core.bridge import BridgeError, Item
 from core.errors import ToolError
 from core.pipeline import run_chat
 from core.ratelimit import check_rate_limit, is_long_request, is_metered_tool
@@ -338,8 +339,9 @@ class BaleApp:
         photos = msg.get("photo")
         document = msg.get("document")
         caption = (msg.get("caption") or "").strip()
+        other_media = msg.get("video") or msg.get("location") or msg.get("contact")   # only the bridge can use these
 
-        if not chat_id or not (user_text or voice or photos or document):
+        if not chat_id or not (user_text or voice or photos or document or other_media):
             return
 
         # /id and /admin come first, before the allow-list: /id is open to everybody (free, not counted) and /admin must stay
@@ -364,6 +366,11 @@ class BaleApp:
             return
         stats.touch(PLATFORM_BALE, from_user_id, chat_id)
 
+        # Bridge mode: what is sent goes to the linked Telegram chat, not to the AI, so no AI rate limit is counted for it.
+        if not user_text.startswith("/") and bridge_commands.mode_on(PLATFORM_BALE, chat_id):
+            self.bridge_send(chat_id, msg, user_text)
+            return
+
         # Voice, photos and documents all reach a provider: count them before anything is downloaded.
         if not user_text and (voice or photos or document) and not self._within_limit(chat_id, from_user_id, self._chat_is_long(chat_id)):
             return
@@ -381,6 +388,28 @@ class BaleApp:
             return
         if not user_text and document:
             self.handle_document(chat_id, document, caption)
+            return
+        if not user_text and other_media:
+            if self._bridge_state(chat_id, session) is not None:
+                self.send(chat_id, strip_code_spans(messages.BRIDGE_UNSUPPORTED_HINT.format(peer=bridge_commands.peer_label(PLATFORM_BALE))))
+            return
+
+        # Bridge commands
+        cmd, arg = split_command(user_text) if user_text.startswith("/") else ("", "")
+        if cmd == "start" and arg and bridge_commands.looks_like_payload(arg):   # the "Start" of a bridge deep link
+            self.send(chat_id, strip_code_spans(bridge_commands.redeem(PLATFORM_BALE, chat_id, arg)))
+            return
+        if cmd == "link":
+            self.send(chat_id, strip_code_spans(bridge_commands.redeem(PLATFORM_BALE, chat_id, arg)))
+            return
+        if user_text == "/bridge":
+            self.send_bridge_home(chat_id, session)
+            return
+        if user_text in ("/bridge_on", "/bridge_off"):
+            self.send(chat_id, strip_code_spans(bridge_commands.set_mode(PLATFORM_BALE, chat_id, session, user_text == "/bridge_on")))
+            return
+        if user_text == "/unlink":
+            self.send(chat_id, strip_code_spans(bridge_commands.unlink(PLATFORM_BALE, chat_id, session)))
             return
 
         # Settings commands (Bale matches them exactly, without arguments)
@@ -416,9 +445,13 @@ class BaleApp:
     # ------------------------------------------------------------ button menu
     def send_menu(self, chat_id, page_name, session):
         """Send a menu page with its buttons. If Bale refuses the buttons, send the old text list so nobody is left without commands."""
-        text, markup = menu.bale_page(page_name, session)
+        text, markup = menu.bale_page(page_name, session, self._bridge_state(chat_id, session))
         if not self.send(chat_id, text, reply_markup=markup):
             self.send(chat_id, welcome_text(session))
+
+    @staticmethod
+    def _bridge_state(chat_id, session):
+        return bridge_commands.state(PLATFORM_BALE, chat_id, session)
 
     def _remember_shown(self, key, shown):
         self._shown[key] = shown
@@ -428,7 +461,7 @@ class BaleApp:
 
     def show_page(self, chat_id, message_id, page_name, session):
         """Turn the menu message into another page; when Bale cannot edit it, send the page as a new message."""
-        text, markup = menu.bale_page(page_name, session)
+        text, markup = menu.bale_page(page_name, session, self._bridge_state(chat_id, session))
         shown = (text, json.dumps(markup, sort_keys=True))
         key = (chat_id, message_id)
         if message_id is not None and self._shown.get(key) == shown:
@@ -475,6 +508,8 @@ class BaleApp:
         elif data.startswith(menu.TOOL_PREFIX):
             self._answer_callback(callback_id)
             self._tool_press(chat_id, user_id, data[len(menu.TOOL_PREFIX):], session)
+        elif data.startswith(menu.BRIDGE_PREFIX):
+            self._bridge_press(callback_id, chat_id, message_id, data[len(menu.BRIDGE_PREFIX):], session)
         else:
             self._answer_callback(callback_id)
 
@@ -508,6 +543,106 @@ class BaleApp:
                 self.send(chat_id, menu.NO_LAST_ANSWER)
         elif tool == "reminders":
             self.handle_tools(chat_id, "/reminders", user_id)
+
+    # ------------------------------------------------------------ Telegram <-> Bale bridge
+    def send_bridge_home(self, chat_id, session):
+        """/bridge: a link code when this chat is not linked yet, else the bridge page."""
+        state = self._bridge_state(chat_id, session)
+        if state is None:
+            self.send(chat_id, bridge.UNAVAILABLE_TEXT)
+        elif state.linked:
+            self.send_menu(chat_id, menu.PAGE_BRIDGE, session)
+        else:
+            self.send_link_code(chat_id)
+
+    def send_link_code(self, chat_id):
+        text, url = bridge_commands.issue(PLATFORM_BALE, chat_id)
+        markup = menu.to_bale(menu.link_rows(url, telegram=False)) if url else None
+        self.send(chat_id, strip_code_spans(text), reply_markup=markup)
+
+    def _bridge_press(self, callback_id, chat_id, message_id, action, session):
+        if action == "link":
+            self._answer_callback(callback_id)
+            self.send_link_code(chat_id)
+        elif action in ("on", "off"):
+            text = bridge_commands.set_mode(PLATFORM_BALE, chat_id, session, action == "on")
+            self._answer_callback(callback_id, strip_code_spans(text).split("\n")[0])
+            self.show_page(chat_id, message_id, menu.PAGE_BRIDGE, session)
+        elif action == "unlink":
+            self._answer_callback(callback_id, bridge_commands.unlink(PLATFORM_BALE, chat_id, session).split("\n")[0])
+            self.show_page(chat_id, message_id, menu.PAGE_BRIDGE, session)
+        else:
+            self._answer_callback(callback_id)
+
+    def bridge_item(self, msg, user_text):
+        """What the user sent as a bridge ``Item`` (files are downloaded here, after the size check)."""
+        if user_text:
+            return Item("text", text=user_text)
+        location, contact = msg.get("location"), msg.get("contact")
+        if location:
+            return Item("text", text=f"📍 موقعیت:\nhttps://maps.google.com/?q={location.get('latitude')},{location.get('longitude')}")
+        if contact:
+            name = " ".join(part for part in (contact.get("first_name"), contact.get("last_name")) if part)
+            return Item("text", text=f"👤 {name}\n{contact.get('phone_number', '')}")
+        photos = msg.get("photo")
+        files = (   # (media dict, bridge kind, default file name, default mime type)
+            (bale_largest_photo(photos) if photos else None, "photo", "photo.jpg", "image/jpeg"),
+            (msg.get("video"), "video", "video.mp4", "video/mp4"),
+            (msg.get("voice"), "voice", "voice.ogg", "audio/ogg"),
+            (msg.get("audio"), "audio", "audio.mp3", "audio/mpeg"),
+            (msg.get("document"), "document", "file", "application/octet-stream"),
+        )
+        media, kind, default_name, default_mime = next(((m, k, n, t) for m, k, n, t in files if m), (None, None, None, None))
+        if not media or not media.get("file_id"):
+            raise BridgeError("این نوع پیام را نمی‌توانم منتقل کنم.")
+        bridge.service.check_size(media.get("file_size"))
+        try:
+            data, file_path = self.download(media["file_id"])
+        except Exception as e:
+            log.warning("Bridge download failed: %s", short_err(e))
+            raise BridgeError("دریافت فایل از بله انجام نشد.") from None
+        extension = file_path.rsplit(".", 1)[-1] if "." in file_path.rsplit("/", 1)[-1] else ""
+        name = media.get("file_name") or (f"{default_name.rsplit('.', 1)[0]}.{extension}" if extension else default_name)
+        return Item(kind, data=data, filename=name, mime=media.get("mime_type") or default_mime, caption=(msg.get("caption") or "").strip())
+
+    def bridge_send(self, chat_id, msg, user_text):
+        """Pass one message to the linked Telegram chat and say whether it arrived."""
+        try:
+            bridge.service.relay(PLATFORM_BALE, chat_id, self.bridge_item(msg, user_text))
+        except BridgeError as e:
+            self.send(chat_id, f"❌ {e}")
+            return
+        except Exception as e:
+            log.error("Bridge error: %s", short_err(e))
+            stats.record_error("bridge", e)
+            self.send(chat_id, "❌ انتقال انجام نشد؛ کمی بعد دوباره امتحان کنید.")
+            return
+        self.send(chat_id, messages.BRIDGE_SENT.format(peer=bridge_commands.peer_label(PLATFORM_BALE)))
+
+    def send_bridge(self, chat_id, item):
+        """Delivery of something that came from Telegram (called from the Telegram thread). Raises when Bale refuses."""
+        if item.kind == "text":
+            text = strip_code_spans(item.text) if item.rich else item.text
+            for chunk in split_message(text, config.BALE_CHUNK_SIZE):
+                if not self._accepted(requests.post(f"{self.base_url}/sendMessage", json={"chat_id": chat_id, "text": chunk}, timeout=10)):
+                    raise RuntimeError("Bale refused the message")
+            return
+        methods = {"photo": ("sendPhoto", "photo"), "video": ("sendVideo", "video"), "voice": ("sendVoice", "voice"),
+                   "audio": ("sendAudio", "audio"), "document": ("sendDocument", "document")}
+        attempts = [methods[item.kind]] + ([methods["document"]] if item.kind != "document" else [])
+        for method, field in attempts:   # a kind Bale will not take is sent once more as a plain file
+            data = {"chat_id": chat_id}
+            if item.caption:
+                data["caption"] = item.caption
+            files = {field: (item.filename or "file", item.data, item.mime or "application/octet-stream")}
+            if self._accepted(requests.post(f"{self.base_url}/{method}", data=data, files=files, timeout=60)):
+                return
+        raise RuntimeError("Bale refused the file")
+
+    def bot_username(self):
+        resp = requests.get(f"{self.base_url}/getMe", timeout=10)
+        resp.raise_for_status()
+        return (resp.json().get("result") or {}).get("username")
 
     def run_pending(self, chat_id, user_id, tool, text):
         """The text a menu button asked for has arrived: run it as the typed command (same limits, same code)."""

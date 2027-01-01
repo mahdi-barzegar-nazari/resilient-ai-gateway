@@ -5,18 +5,22 @@ A keyboard is a list of rows of ``(label, callback_data)``; ``to_telegram`` and 
 Callback data (Telegram allows 64 bytes):
   ``m:<page>``     open a page (main, model, set, tools, rem); ``m:help``, ``m:clear`` and ``m:cancel`` are actions
   ``cmd:<action>`` one of ``core.session.SETTING_ACTIONS`` (model and toggle buttons)
+  ``b:<action>``   the bridge page: ``link`` (make a code), ``unlink``, ``on``, ``off``
   ``t:<tool>``     a tool button: it either asks for the text it needs or runs at once (``quiz``, ``say_last``, ``reminders``)
 """
 import html
 import re
+from collections import namedtuple
 
 import config
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-PAGE_MAIN, PAGE_MODEL, PAGE_SETTINGS, PAGE_TOOLS, PAGE_REMINDERS = "main", "model", "set", "tools", "rem"
-PAGES = (PAGE_MAIN, PAGE_MODEL, PAGE_SETTINGS, PAGE_TOOLS, PAGE_REMINDERS)
+PAGE_MAIN, PAGE_MODEL, PAGE_SETTINGS, PAGE_TOOLS, PAGE_REMINDERS, PAGE_BRIDGE = "main", "model", "set", "tools", "rem", "br"
+PAGES = (PAGE_MAIN, PAGE_MODEL, PAGE_SETTINGS, PAGE_TOOLS, PAGE_REMINDERS, PAGE_BRIDGE)
 
-MENU_PREFIX, ACTION_PREFIX, TOOL_PREFIX = "m:", "cmd:", "t:"
+MENU_PREFIX, ACTION_PREFIX, TOOL_PREFIX, BRIDGE_PREFIX = "m:", "cmd:", "t:", "b:"
+BRIDGE_ACTIONS = ("link", "unlink", "on", "off")
+# (callback_data that is a URL opens it: used for the "open in the other app" button of a link code)
 
 # A tool button that needs text: the bot asks for it and the next plain message is handled as that tool's input.
 # The text is sent through the same code as the typed command; backticks become copyable code spans.
@@ -46,6 +50,10 @@ def action_page(action):
     return PAGE_MODEL if action in ("fast", "smart", "gemini") else PAGE_SETTINGS
 
 
+# What the bridge page needs to know; None (instead of a state) hides the bridge from the menu: it is not available.
+BridgeState = namedtuple("BridgeState", "linked on")
+
+
 def _mark(active, label):
     return ("✅ " if active else "⚪️ ") + label
 
@@ -54,12 +62,14 @@ def _back():
     return ("🔙 بازگشت", MENU_PREFIX + PAGE_MAIN)
 
 
-def main_rows():
-    return [
+def main_rows(bridge=None, telegram=True):
+    rows = [
         [("🤖 مدل", MENU_PREFIX + PAGE_MODEL), ("⚙️ تنظیمات", MENU_PREFIX + PAGE_SETTINGS)],
         [("🛠 ابزارها", MENU_PREFIX + PAGE_TOOLS), ("⏰ یادآورها", MENU_PREFIX + PAGE_REMINDERS)],
-        [("❓ راهنما", MENU_PREFIX + "help")],
     ]
+    if bridge is not None:
+        rows.append([(f"🌉 پل {_peer(telegram)}", MENU_PREFIX + PAGE_BRIDGE)])
+    return rows + [[("❓ راهنما", MENU_PREFIX + "help")]]
 
 
 def model_rows(session):
@@ -114,24 +124,52 @@ def reminders_rows():
     ]
 
 
+def _peer(telegram):
+    """The name of the other platform, as shown on this one."""
+    return "بله" if telegram else "تلگرام"
+
+
+def bridge_rows(bridge, telegram=True):
+    if bridge is None or not bridge.linked:
+        return [[(f"🔗 اتصال به {_peer(telegram)}", BRIDGE_PREFIX + "link")], [_back()]]
+    return [
+        [(_mark(bridge.on, f"حالت پل (ارسال به {_peer(telegram)})"), BRIDGE_PREFIX + ("off" if bridge.on else "on"))],
+        [("🔌 قطع اتصال", BRIDGE_PREFIX + "unlink")],
+        [_back()],
+    ]
+
+
+def link_rows(url, telegram=True):
+    """The buttons under a link code: open the other app, or back to the bridge page."""
+    return [[(f"🚀 باز کردن در {_peer(telegram)}", url)], [("🔙 بازگشت", MENU_PREFIX + PAGE_BRIDGE)]]
+
+
 def cancel_rows():
     return [[("❌ لغو", MENU_PREFIX + "cancel")]]
+
+
+def _is_url(data):
+    return data.startswith("https://")
 
 
 def to_telegram(rows):
     kb = InlineKeyboardMarkup()
     for row in rows:
-        kb.row(*[InlineKeyboardButton(label, callback_data=data) for label, data in row])
+        kb.row(*[InlineKeyboardButton(label, url=data) if _is_url(data) else InlineKeyboardButton(label, callback_data=data)
+                 for label, data in row])
     return kb
 
 
 def to_bale(rows):
     """Bale's reply_markup: the same JSON shape as Telegram's ``inline_keyboard``."""
-    return {"inline_keyboard": [[{"text": label, "callback_data": data} for label, data in row] for row in rows]}
+    return {"inline_keyboard": [
+        [{"text": label, "url": data} if _is_url(data) else {"text": label, "callback_data": data} for label, data in row]
+        for row in rows
+    ]}
 
 
-def main_keyboard():
-    return to_telegram(main_rows())
+def main_keyboard(bridge=None):
+    return to_telegram(main_rows(bridge))
 
 
 def model_keyboard(session):
@@ -162,7 +200,7 @@ def plain(text):
     return re.sub(r"(?<!`)`([^`\n]+)`(?!`)", r"\1", html.unescape(_TAG.sub("", text)))
 
 
-def welcome_text(session):
+def welcome_text(session, bridge=None):
     """The short welcome and main page: the current state in a few lines, one hint, and how to reopen the menu."""
     mem_state = "✅ روشن" if session.memory_on else "❌ خاموش"
     extras = [label for label, on in (
@@ -175,6 +213,8 @@ def welcome_text(session):
         f"⚙️ <b>مدل:</b> <code>{session.model}</code>",
         f"💾 <b>حافظه:</b> {mem_state}",
     ]
+    if bridge is not None and bridge.linked and bridge.on:
+        extras.append("🌉 پل")
     if extras:
         lines.append("🔛 <b>فعال:</b> " + " · ".join(extras))
     lines += [
@@ -188,8 +228,27 @@ def welcome_text(session):
     return "\n".join(lines)
 
 
-def page_parts(name, session, telegram=True):
+def bridge_text(bridge, telegram=True):
+    peer = _peer(telegram)
+    if bridge is None or not bridge.linked:
+        return (
+            f"🌉 <b>پل تلگرام ⇄ بله</b>\nاین چت به {peer} وصل نیست.\n\n"
+            f"با دکمه‌ی زیر یک لینک یک‌بارمصرف می‌گیرید؛ آن را در {peer} باز کنید و Start بزنید. "
+            "بعد از اتصال می‌توانید متن، عکس، ویدیو، ویس و فایل (تا ۲۰ مگابایت) از این طرف به آن طرف بفرستید و برعکس."
+        )
+    state = "روشن" if bridge.on else "خاموش"
+    return (
+        f"🌉 <b>پل تلگرام ⇄ بله</b>\n✅ به {peer} وصل است.\n"
+        f"حالت پل در این چت: {state}\n\n"
+        f"وقتی حالت پل روشن است، هر چیزی که اینجا بفرستید به {peer} می‌رود و هوش مصنوعی جواب نمی‌دهد. "
+        "هر طرف حالت پل خودش را جدا روشن می‌کند؛ آنچه از آن طرف بیاید همیشه اینجا نمایش داده می‌شود."
+    )
+
+
+def page_parts(name, session, telegram=True, bridge=None):
     """``(html_text, rows)`` of a page."""
+    if name == PAGE_BRIDGE:
+        return bridge_text(bridge, telegram), bridge_rows(bridge, telegram)
     if name == PAGE_MODEL:
         text = (
             "🤖 <b>مدل هوش مصنوعی</b>\n\n"
@@ -212,16 +271,16 @@ def page_parts(name, session, telegram=True):
         return "🛠 <b>ابزارها</b>\nیکی را بزنید؛ اگر متنی لازم باشد همان‌جا می‌پرسم.", tools_rows(telegram)
     if name == PAGE_REMINDERS:
         return "⏰ <b>یادآورها</b>\nتاریخ شمسی و یادآور تکراری هم پشتیبانی می‌شود.", reminders_rows()
-    return welcome_text(session), main_rows()
+    return welcome_text(session, bridge), main_rows(bridge, telegram)
 
 
-def page(name, session):
+def page(name, session, bridge=None):
     """``(html_text, telegram keyboard)`` of a page."""
-    text, rows = page_parts(name, session)
+    text, rows = page_parts(name, session, bridge=bridge)
     return text, to_telegram(rows)
 
 
-def bale_page(name, session):
+def bale_page(name, session, bridge=None):
     """``(plain_text, bale reply_markup)`` of a page."""
-    text, rows = page_parts(name, session, telegram=False)
+    text, rows = page_parts(name, session, telegram=False, bridge=bridge)
     return plain(text), to_bale(rows)

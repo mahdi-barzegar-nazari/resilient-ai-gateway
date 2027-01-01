@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import config
-from core import admin, bans, ratelimit, stats
+from core import admin, bans, bridge, ratelimit, stats
 from core.session import sessions
 from services import clients, key_check, web_service
 from telebot.apihelper import ApiTelegramException
@@ -52,6 +52,8 @@ class BaseTestCase(unittest.TestCase):
         ratelimit.limiter.reset()
         stats.reset()  # admin-panel numbers and bans are process-wide too
         bans.clear()
+        bridge.service.reset()   # links, codes and delivery functions of the Telegram <-> Bale bridge
+        self.addCleanup(bridge.service.reset)
         patches = [
             mock.patch.object(config, "ALLOWED_USERS", []),
             mock.patch.object(config, "RATE_LIMIT_MAX", 0),  # off, so only the rate-limit tests ever hit it
@@ -88,6 +90,7 @@ class Recorder:
 TELEGRAM_BOT_METHODS = (
     "reply_to", "send_message", "send_chat_action", "answer_callback_query",
     "edit_message_text", "edit_message_reply_markup", "get_file", "download_file", "send_voice", "send_document", "set_my_commands",
+    "send_photo", "send_video", "send_audio", "get_me",
 )
 
 

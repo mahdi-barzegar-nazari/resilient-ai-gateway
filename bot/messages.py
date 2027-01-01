@@ -66,6 +66,14 @@ HELP_SECTIONS = (
         Note("📄 فایل PDF بفرستید (کپشن اختیاری): خلاصه، استخراج نکات یا حل تمرین‌ها", True),
         Note("📎 فایل متنی یا کد (txt، md، csv، json، py، ...)، docx یا zip هم بفرستید تا خوانده شود", True),
     )),
+    ("پل تلگرام ⇄ بله", (
+        _item("اتصال دو ربات (کد یک‌بارمصرف) یا دیدن وضعیت پل", "/bridge"),
+        _item("روشن کردن حالت پل: پیام و فایل این چت به آن طرف می‌رود", "/bridge_on"),
+        _item("خاموش کردن حالت پل: ربات دوباره جواب می‌دهد", "/bridge_off"),
+        _item("ثبت کد اتصال در این طرف", "/link کد"),
+        _item("قطع اتصال", "/unlink"),
+        Note("📎 متن، عکس، ویدیو، ویس و فایل تا ۲۰ مگابایت (سقف دانلود ربات‌ها)", False),
+    )),
     ("مدیریت حافظه (پیش‌فرض: خاموش)", (
         _item("فعال‌سازی حافظه", "/memory_on"),
         _item("غیرفعال‌سازی حافظه", "/memory_off"),
@@ -126,6 +134,7 @@ BOT_COMMANDS = (
     ("reminders", "فهرست یادآورها"),
     ("quiz", "آزمون واژگان و گرامر"),
     ("say", "خواندن متن با صدا"),
+    ("bridge", "پل تلگرام ⇄ بله (انتقال فایل)"),
     ("clear", "پاک کردن سابقه‌ی گفتگو"),
 )
 
@@ -191,6 +200,35 @@ def voice_too_long_text(max_seconds):
 def rate_limited_text(seconds):
     """Notice for a user over the rate limit; ``seconds`` is how long to wait."""
     return f"⏳ فعلاً درخواست‌هایتان به سقف مجاز رسیده؛ لطفاً {seconds} ثانیه دیگر دوباره امتحان کنید."
+
+# Telegram <-> Bale bridge texts (backticks: code spans on Telegram, removed on Bale)
+BRIDGE_LINKED_NOTICE = "✅ این چت به {peer} وصل شد.\nبرای فرستادن چیزها به آن طرف، حالت پل را روشن کنید:\n`/bridge_on`"
+BRIDGE_BAD_CODE = "کد نادرست یا منقضی است. در چتی که می‌خواهید وصل شود دوباره بسازید:\n`/bridge`"
+BRIDGE_SAME_SIDE = "این کد را باید در ربات {peer} بفرستید، نه همین‌جا."
+BRIDGE_THROTTLED = "چند بار کد نادرست فرستادید؛ کمی بعد دوباره امتحان کنید."
+BRIDGE_LINK_USAGE = "کد اتصال را بعد از دستور بنویسید:\n`/link کد`"
+BRIDGE_ON_TEXT = "🌉 حالت پل روشن شد. هر چیزی که اینجا بفرستید به {peer} می‌رود.\nبرای برگشت به هوش مصنوعی:\n`/bridge_off`"
+BRIDGE_OFF_TEXT = "⚪️ حالت پل خاموش شد؛ ربات دوباره جواب می‌دهد."
+BRIDGE_NEEDS_LINK = "ابتدا اتصال را بسازید:\n`/bridge`"
+BRIDGE_UNLINKED = "🔌 اتصال قطع شد."
+BRIDGE_NOT_LINKED = "این چت به جایی وصل نیست."
+BRIDGE_SENT = "✅ به {peer} رفت."
+BRIDGE_UNSUPPORTED_HINT = "این نوع پیام را ربات پردازش نمی‌کند. برای انتقال آن به {peer} حالت پل را روشن کنید:\n`/bridge_on`"
+
+
+def bridge_link_text(code, peer, has_link, ttl_minutes):
+    """The message that carries a one-time link code. With a link button the steps come first; the code is the fallback."""
+    steps = (
+        f"۱. روی «🚀 باز کردن در {peer}» بزنید\n۲. در {peer} دکمه‌ی Start را بزنید\nتمام! ✅\n\n"
+        if has_link else ""
+    )
+    lead = "اگر لینک باز نشد، این دستور را" if has_link else "این دستور را"
+    return (
+        f"🔗 اتصال به {peer}\n━━━━━━━━━━━━━━━━\n\n{steps}"
+        f"⏱ کد {ttl_minutes} دقیقه معتبر و یک‌بار مصرف است.\n\n"
+        f"{lead} در ربات {peer} بفرستید:\n`/link {code}`"
+    )
+
 
 SAY_USAGE = "بعد از دستور، متن را بنویسید:\n`/say متن`\nیا بعد از یک پاسخ فقط این را بفرستید تا همان پاسخ خوانده شود:\n/say"
 SAY_TRUNCATED = "ℹ️ متن بلند بود؛ فقط ابتدای آن خوانده شد."

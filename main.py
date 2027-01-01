@@ -50,6 +50,13 @@ def main():
         reminders.service.register_sender(PLATFORM_BALE, bale.send_reminder)
     reminders.service.start()
 
+    from core import bridge
+    if telegram:
+        bridge.service.register_sink(PLATFORM_TELEGRAM, telegram.send_bridge, telegram.bot_username)
+    if bale:
+        bridge.service.register_sink(PLATFORM_BALE, bale.send_bridge, bale.bot_username)
+    log.info("Telegram <-> Bale bridge: %s.", "available" if bridge.service.available() else "off (needs both bots and BRIDGE_ENABLED)")
+
     if bale and telegram:
         threading.Thread(target=bale.run, name="bale-polling", daemon=True).start()
         log.info("Gateway started: Telegram (main thread) + Bale (background thread).")

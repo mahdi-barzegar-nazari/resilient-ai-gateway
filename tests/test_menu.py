@@ -17,18 +17,35 @@ def all_pages(session):
 class PageTests(TelegramTestCase):
     def test_every_button_of_every_page_is_valid(self):
         known_tools = set(menu.PROMPTS) | set(menu.INSTANT_TOOLS)
-        for name, (text, markup) in all_pages(Session()).items():
-            self.assertTrue(text.strip(), name)
-            for button in self.buttons(markup):
-                data = button.callback_data
-                self.assertLessEqual(len(data.encode()), 64, data)
-                if data.startswith(menu.ACTION_PREFIX):
-                    self.assertIn(data[len(menu.ACTION_PREFIX):], SETTING_ACTIONS)
-                elif data.startswith(menu.TOOL_PREFIX):
-                    self.assertIn(data[len(menu.TOOL_PREFIX):], known_tools)
-                else:
-                    target = data[len(menu.MENU_PREFIX):]
-                    self.assertIn(target, menu.PAGES + ("help", "clear", "cancel"))
+        for bridge_state in (None, menu.BridgeState(False, False), menu.BridgeState(True, False), menu.BridgeState(True, True)):
+            for name in menu.PAGES:
+                text, markup = menu.page(name, Session(), bridge_state)
+                self.assertTrue(text.strip(), name)
+                for button in self.buttons(markup):
+                    data = button.callback_data
+                    self.assertLessEqual(len(data.encode()), 64, data)
+                    if data.startswith(menu.ACTION_PREFIX):
+                        self.assertIn(data[len(menu.ACTION_PREFIX):], SETTING_ACTIONS)
+                    elif data.startswith(menu.TOOL_PREFIX):
+                        self.assertIn(data[len(menu.TOOL_PREFIX):], known_tools)
+                    elif data.startswith(menu.BRIDGE_PREFIX):
+                        self.assertIn(data[len(menu.BRIDGE_PREFIX):], menu.BRIDGE_ACTIONS)
+                    else:
+                        target = data[len(menu.MENU_PREFIX):]
+                        self.assertIn(target, menu.PAGES + ("help", "clear", "cancel"))
+
+    def test_the_bridge_button_appears_only_with_a_bridge_state(self):
+        def main(state):
+            return [b.callback_data for b in self.buttons(menu.page(menu.PAGE_MAIN, Session(), state)[1])]
+
+        self.assertNotIn("m:br", main(None))
+        self.assertIn("m:br", main(menu.BridgeState(False, False)))
+
+    def test_link_buttons_are_urls_on_both_platforms(self):
+        rows = menu.link_rows("https://t.me/bot?start=B_ABCD2345", telegram=False)
+        self.assertEqual(menu.to_bale(rows)["inline_keyboard"][0][0], {"text": "🚀 باز کردن در تلگرام", "url": "https://t.me/bot?start=B_ABCD2345"})
+        button = self.buttons(menu.to_telegram(menu.link_rows("https://ble.ir/bot?start=T_ABCD2345")))[0]
+        self.assertEqual((button.url, button.callback_data), ("https://ble.ir/bot?start=T_ABCD2345", None))
 
     def test_every_page_but_the_main_one_has_a_back_button(self):
         for name, (_, markup) in all_pages(Session()).items():

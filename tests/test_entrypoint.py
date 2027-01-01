@@ -3,6 +3,7 @@ from unittest import mock
 
 import config
 import main
+from core import bridge
 from services import health_server
 
 
@@ -25,6 +26,8 @@ class MainTests(unittest.TestCase):
         self.bale_cls = mock.patch("bot.bale_handler.BaleApp").start()
         self.thread_cls = mock.patch("threading.Thread").start()
         self.reminders = mock.patch("core.reminders.service").start()  # no real delivery thread in these tests
+        bridge.service.reset()
+        self.addCleanup(bridge.service.reset)   # main() registers delivery functions on the process-wide bridge
         self.addCleanup(mock.patch.stopall)
 
     def test_refuses_to_start_without_any_bot_token(self):
@@ -52,6 +55,16 @@ class MainTests(unittest.TestCase):
         with mock.patch.object(config, "BALE_BOT_TOKEN", None):
             main.main()
         self.assertEqual([c.args[0] for c in self.reminders.register_sender.call_args_list], ["tg"])
+
+    def test_the_bridge_is_wired_to_both_platforms_or_stays_off(self):
+        main.main()
+        self.assertTrue(bridge.service.available())
+        self.assertEqual(bridge.service._sinks["tg"], self.telegram_cls.return_value.send_bridge)
+        self.assertEqual(bridge.service._sinks["bale"], self.bale_cls.return_value.send_bridge)
+        bridge.service.reset()
+        with mock.patch.object(config, "BALE_BOT_TOKEN", None):
+            main.main()
+        self.assertFalse(bridge.service.available())   # one bot alone has nobody to bridge to
 
     def test_telegram_only(self):
         with mock.patch.object(config, "BALE_BOT_TOKEN", None):

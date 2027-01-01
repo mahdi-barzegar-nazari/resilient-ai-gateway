@@ -91,8 +91,8 @@ def install_telebot_stub():
             super().__init__(f"Error code: {result_json.get('error_code')}. Description: {result_json.get('description')}")
 
     class InlineKeyboardButton:
-        def __init__(self, text, callback_data=None, **kwargs):
-            self.text, self.callback_data = text, callback_data
+        def __init__(self, text, callback_data=None, url=None, **kwargs):
+            self.text, self.callback_data, self.url = text, callback_data, url
 
     class InlineKeyboardMarkup:
         def __init__(self, row_width=3):
@@ -133,6 +133,10 @@ def install_telebot_stub():
         get_file = _no_network("get_file")
         download_file = _no_network("download_file")
         send_voice = _no_network("send_voice")
+        send_photo = _no_network("send_photo")
+        send_video = _no_network("send_video")
+        send_audio = _no_network("send_audio")
+        get_me = _no_network("get_me")
         send_document = _no_network("send_document")
         set_my_commands = _no_network("set_my_commands")
         infinity_polling = _no_network("infinity_polling")

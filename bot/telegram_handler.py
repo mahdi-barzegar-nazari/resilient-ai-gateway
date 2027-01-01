@@ -14,9 +14,10 @@ from telebot.apihelper import ApiTelegramException
 from telebot.types import BotCommand, InlineKeyboardMarkup, InlineKeyboardButton
 
 import config
-from bot import menu, messages
-from core import admin, bans, stats
+from bot import bridge_commands, menu, messages
+from core import admin, bans, bridge, stats
 from core import reminders
+from core.bridge import BridgeError, Item
 from core.errors import ToolError
 from core.pipeline import run_chat
 from core.ratelimit import check_rate_limit, is_long_request, is_metered_tool
@@ -64,6 +65,20 @@ def _authorized(handler):
         if not _admitted(message.from_user.id, message.chat.id):
             return None
         _leave_input_mode(message)
+        return handler(self, message)
+    return wrapper
+
+
+def _bridgeable(handler):
+    """In bridge mode a message goes to the linked Bale chat instead of the handler (a command never does).
+
+    Stack it *under* ``_authorized`` and *above* the rate limit: bridging is not an AI request, so it is not counted there.
+    """
+    @functools.wraps(handler)
+    def wrapper(self, message):
+        if not (getattr(message, "text", None) or "").startswith("/") and bridge_commands.mode_on(PLATFORM_TELEGRAM, message.chat.id):
+            self._bridge_send(message)
+            return None
         return handler(self, message)
     return wrapper
 
@@ -133,7 +148,13 @@ class TelegramApp:
             self.on_menu_callback)
         b.callback_query_handler(func=lambda call: bool(call.data) and call.data.startswith(menu.TOOL_PREFIX))(
             self.on_tool_callback)
+        b.callback_query_handler(func=lambda call: bool(call.data) and call.data.startswith(menu.BRIDGE_PREFIX))(
+            self.on_bridge_callback)
         b.message_handler(commands=['help'])(self.on_help)
+        b.message_handler(commands=['bridge'])(self.on_bridge)
+        b.message_handler(commands=['bridge_on', 'bridge_off'])(self.on_bridge_mode)
+        b.message_handler(commands=['link'])(self.on_link)
+        b.message_handler(commands=['unlink'])(self.on_unlink)
         for action in SETTING_ACTIONS:
             b.message_handler(commands=[action])(self._make_setting_handler(action))
         b.message_handler(commands=['clear'])(self.on_clear)
@@ -148,6 +169,7 @@ class TelegramApp:
         b.message_handler(content_types=['document'])(self.on_document)
         b.message_handler(content_types=['voice', 'audio'])(self.on_voice)
         b.message_handler(content_types=['photo'])(self.on_photo)
+        b.message_handler(content_types=['video', 'animation', 'video_note', 'location', 'contact'])(self.on_other_media)
         # Catch-all: telebot uses the first matching handler, so this must stay LAST.
         b.message_handler(func=lambda message: True)(self.on_text)
 
@@ -250,12 +272,23 @@ class TelegramApp:
     # ------------------------------------------------------------ start / panel / help / settings
     @_authorized
     def on_start(self, message):
-        text, markup = menu.page(menu.PAGE_MAIN, self._session(message.chat.id))
+        _, payload = split_command(message.text)
+        if payload and bridge_commands.looks_like_payload(payload):   # the "Start" of a bridge deep link
+            self.reply(message, bridge_commands.redeem(PLATFORM_TELEGRAM, message.chat.id, payload), escape=True)
+            return
+        self._send_page(message, menu.PAGE_MAIN)
+
+    def _bridge_state(self, chat_id):
+        return bridge_commands.state(PLATFORM_TELEGRAM, chat_id, self._session(chat_id))
+
+    def _send_page(self, message, page_name):
+        session = self._session(message.chat.id)
+        text, markup = menu.page(page_name, session, self._bridge_state(message.chat.id))
         self.reply(message, text, reply_markup=markup)
 
     def _show_page(self, call, page_name):
         """Edit the menu message in place into another page."""
-        text, markup = menu.page(page_name, self._session(call.message.chat.id))
+        text, markup = menu.page(page_name, self._session(call.message.chat.id), self._bridge_state(call.message.chat.id))
         try:
             self.bot.edit_message_text(
                 to_telegram_html(text), call.message.chat.id, call.message.message_id, parse_mode='HTML', reply_markup=markup
@@ -507,8 +540,157 @@ class TelegramApp:
         self._clear_buttons(chat_id, call.message.message_id)
         self.reply(call.message, text, escape=True, reply_markup=quiz_next_keyboard())
 
+    # ------------------------------------------------------------ Telegram <-> Bale bridge
+    @_authorized
+    def on_bridge(self, message):
+        """/bridge: a link code when this chat is not linked yet, else the bridge page."""
+        state = self._bridge_state(message.chat.id)
+        if state is None:
+            self.reply(message, bridge.UNAVAILABLE_TEXT)
+        elif state.linked:
+            self._send_page(message, menu.PAGE_BRIDGE)
+        else:
+            self._send_link_code(message)
+
+    def _send_link_code(self, message):
+        text, url = bridge_commands.issue(PLATFORM_TELEGRAM, message.chat.id)
+        markup = menu.to_telegram(menu.link_rows(url)) if url else None
+        self.reply(message, text, escape=True, reply_markup=markup)
+
+    @_authorized
+    def on_link(self, message):
+        _, arg = split_command(message.text)
+        self.reply(message, bridge_commands.redeem(PLATFORM_TELEGRAM, message.chat.id, arg), escape=True)
+
+    @_authorized
+    def on_unlink(self, message):
+        chat_id = message.chat.id
+        self.reply(message, bridge_commands.unlink(PLATFORM_TELEGRAM, chat_id, self._session(chat_id)), escape=True)
+
+    @_authorized
+    def on_bridge_mode(self, message):
+        cmd, _ = split_command(message.text)
+        chat_id = message.chat.id
+        text = bridge_commands.set_mode(PLATFORM_TELEGRAM, chat_id, self._session(chat_id), cmd == "bridge_on")
+        self.reply(message, text, escape=True)
+
+    def on_bridge_callback(self, call):
+        """``b:<action>`` of the bridge page: make a code, switch the mode, cut the link."""
+        if call.message is None or not _admitted(call.from_user.id, call.message.chat.id):
+            self._answer_callback(call)
+            return
+        message, chat_id = call.message, call.message.chat.id
+        session = self._session(chat_id)
+        action = call.data[len(menu.BRIDGE_PREFIX):]
+        session.clear_pending()
+        if action == "link":
+            self._answer_callback(call)
+            self._send_link_code(message)
+        elif action in ("on", "off"):
+            self._answer_callback(call, bridge_commands.set_mode(PLATFORM_TELEGRAM, chat_id, session, action == "on").split("\n")[0])
+            self._show_page(call, menu.PAGE_BRIDGE)
+        elif action == "unlink":
+            self._answer_callback(call, bridge_commands.unlink(PLATFORM_TELEGRAM, chat_id, session).split("\n")[0])
+            self._show_page(call, menu.PAGE_BRIDGE)
+        else:
+            self._answer_callback(call)
+
+    @_authorized
+    @_bridgeable
+    def on_other_media(self, message):
+        """Videos, locations and contacts: only the bridge can use them."""
+        if self._bridge_state(message.chat.id) is None:
+            return
+        peer = bridge_commands.peer_label(PLATFORM_TELEGRAM)
+        self.reply(message, messages.BRIDGE_UNSUPPORTED_HINT.format(peer=peer), escape=True)
+
+    def _bridge_item(self, message):
+        """What the user sent, as a bridge ``Item`` (files are downloaded here, after the size check)."""
+        kind = message.content_type
+        if kind == "text":
+            return Item("text", text=message.text)
+        if kind == "location":
+            return Item("text", text=f"📍 موقعیت:\nhttps://maps.google.com/?q={message.location.latitude},{message.location.longitude}")
+        if kind == "contact":
+            contact = message.contact
+            name = " ".join(part for part in (contact.first_name, getattr(contact, "last_name", None)) if part)
+            return Item("text", text=f"👤 {name}\n{contact.phone_number}")
+        def media_of(attr):
+            return getattr(message, attr, None)
+
+        files = {   # content type -> (media object, bridge kind, default file name, default mime type)
+            "photo": ((media_of("photo") or [None])[-1], "photo", "photo.jpg", "image/jpeg"),
+            "video": (media_of("video"), "video", "video.mp4", "video/mp4"),
+            "animation": (media_of("animation"), "video", "animation.mp4", "video/mp4"),
+            "video_note": (media_of("video_note"), "video", "video_note.mp4", "video/mp4"),
+            "voice": (media_of("voice"), "voice", "voice.ogg", "audio/ogg"),
+            "audio": (media_of("audio"), "audio", "audio.mp3", "audio/mpeg"),
+            "document": (media_of("document"), "document", "file", "application/octet-stream"),
+        }
+        media, item_kind, default_name, default_mime = files.get(kind, (None, None, None, None))
+        if media is None:
+            raise BridgeError("این نوع پیام را نمی‌توانم منتقل کنم.")
+        bridge.service.check_size(getattr(media, "file_size", None))
+        try:
+            data = self.bot.download_file(self.bot.get_file(media.file_id).file_path)
+        except Exception as e:
+            log.warning("Bridge download failed: %s", short_err(e))
+            raise BridgeError("دریافت فایل از تلگرام انجام نشد.") from None
+        return Item(
+            item_kind, data=data, filename=getattr(media, "file_name", None) or default_name,
+            mime=getattr(media, "mime_type", None) or default_mime, caption=getattr(message, "caption", None) or "",
+        )
+
+    def _bridge_send(self, message):
+        """Pass one message to the linked Bale chat and say whether it arrived."""
+        chat_id = message.chat.id
+        peer = bridge_commands.peer_label(PLATFORM_TELEGRAM)
+        try:
+            if message.content_type != "text":
+                self.bot.send_chat_action(chat_id, 'upload_document')
+            bridge.service.relay(PLATFORM_TELEGRAM, chat_id, self._bridge_item(message))
+        except BridgeError as e:
+            self.reply(message, f"❌ {e}", escape=True)
+            return
+        except Exception as e:
+            log.error("Bridge error: %s", short_err(e))
+            stats.record_error("bridge", e)
+            self.reply(message, "❌ انتقال انجام نشد؛ کمی بعد دوباره امتحان کنید.")
+            return
+        self.reply(message, messages.BRIDGE_SENT.format(peer=peer))
+
+    def send_bridge(self, chat_id, item):
+        """Delivery of something that came from Bale (called from the Bale thread). Raises when Telegram refuses."""
+        if item.kind == "text":
+            if not item.rich:
+                self.bot.send_message(chat_id, item.text)
+                return
+            try:
+                self.bot.send_message(chat_id, to_telegram_html(item.text, escape=True), parse_mode='HTML')
+            except ApiTelegramException:
+                self.bot.send_message(chat_id, strip_code_spans(item.text))
+            return
+        senders = {"photo": self.bot.send_photo, "video": self.bot.send_video, "voice": self.bot.send_voice,
+                   "audio": self.bot.send_audio, "document": self.bot.send_document}
+
+        def fresh():
+            stream = io.BytesIO(item.data)
+            stream.name = item.filename or "file"
+            return stream
+
+        try:
+            senders[item.kind](chat_id, fresh(), caption=item.caption or None)
+        except ApiTelegramException:
+            if item.kind == "document":
+                raise
+            self.bot.send_document(chat_id, fresh(), caption=item.caption or None)   # e.g. a voice format Telegram will not play
+
+    def bot_username(self):
+        return self.bot.get_me().username
+
     # ------------------------------------------------------------ media
     @_authorized
+    @_bridgeable
     @_rate_limited_chat
     def on_document(self, message):
         chat_id = message.chat.id
@@ -561,6 +743,7 @@ class TelegramApp:
         )
 
     @_authorized
+    @_bridgeable
     @_rate_limited_chat
     def on_voice(self, message):
         is_voice = message.voice is not None
@@ -586,6 +769,7 @@ class TelegramApp:
         self.answer(message, text)
 
     @_authorized
+    @_bridgeable
     @_rate_limited_chat
     def on_photo(self, message):
         chat_id = message.chat.id
@@ -612,7 +796,10 @@ class TelegramApp:
 
     # ------------------------------------------------------------ plain text
     @_authorized
+    @_bridgeable
     def on_text(self, message):
+        if not message.text:   # a sticker or another type nothing else handles
+            return
         session = self._session(message.chat.id)
         waiting = session.take_pending()
         if waiting:
