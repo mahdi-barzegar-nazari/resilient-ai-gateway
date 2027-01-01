@@ -9,6 +9,7 @@ import re
 from datetime import date as _date_cls, datetime, timedelta, timezone
 
 import config
+from utils import limits
 
 log = logging.getLogger(__name__)
 
@@ -338,7 +339,7 @@ def parse_request(arg, now):
         due, text = parse_when(arg, now)
         return due, text, None
     rest = s[every.end():]
-    minimum = max(1, int(config.REMINDER_MIN_REPEAT_MINUTES))
+    minimum = 1 if limits.unlimited() else max(1, int(config.REMINDER_MIN_REPEAT_MINUTES))   # an admin may repeat every minute
 
     def interval(minutes, text):
         if minutes < minimum:

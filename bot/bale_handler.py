@@ -28,6 +28,7 @@ from services.media_service import (
 )
 from services.tools import TOOLS, run_tool, split_command
 from utils.formatters import split_message, strip_code_spans
+from utils import limits
 from utils.security import is_authorized_bale, redact_secrets, short_err
 
 log = logging.getLogger(__name__)
@@ -171,6 +172,8 @@ class BaleApp:
         decision = check_rate_limit(PLATFORM_BALE, user_id, long_mode=long_mode)
         if decision.notify:
             self.send(chat_id, messages.rate_limited_text(decision.retry_after))
+        elif decision.warning:
+            self.send(chat_id, strip_code_spans(decision.warning))   # an admin's heads-up; the request goes on
         return decision.allowed
 
     def answer(self, chat_id, user_text, image=None, memory_text=None, is_file=False):
@@ -187,7 +190,7 @@ class BaleApp:
 
     # ------------------------------------------------------------ media handlers
     def handle_voice(self, chat_id, voice):
-        if bale_voice_seconds(voice) > config.MAX_AUDIO_SECONDS:
+        if bale_voice_seconds(voice) > limits.cap(config.MAX_AUDIO_SECONDS):
             self.send(chat_id, messages.voice_too_long_text(config.MAX_AUDIO_SECONDS))
             return
         try:
@@ -232,7 +235,7 @@ class BaleApp:
         if is_pdf and not clients.gemini_client:
             self.send(chat_id, PDF_NEEDS_GEMINI_TEXT)
             return
-        limit = config.MAX_PDF_BYTES if is_pdf else config.MAX_FILE_BYTES
+        limit = config.MAX_PDF_BYTES if is_pdf else limits.cap(config.MAX_FILE_BYTES)
         too_big = pdf_too_big_text() if is_pdf else file_service.too_big_text()
         if (doc.get("file_size") or 0) > limit:
             self.send(chat_id, too_big)
@@ -334,6 +337,7 @@ class BaleApp:
     def handle_message(self, msg):
         chat_id = msg.get("chat", {}).get("id")
         from_user_id = msg.get("from", {}).get("id", chat_id)
+        limits.set_unlimited(admin.is_admin(PLATFORM_BALE, from_user_id))   # lifted for an admin, re-imposed for everybody else
         user_text = (msg.get("text") or "").strip()
         voice = msg.get("voice") or msg.get("audio")
         photos = msg.get("photo")
@@ -483,6 +487,7 @@ class BaleApp:
         message = cb.get("message") or {}
         chat_id = (message.get("chat") or {}).get("id")
         user_id = (cb.get("from") or {}).get("id", chat_id)
+        limits.set_unlimited(admin.is_admin(PLATFORM_BALE, user_id))
         message_id = message.get("message_id")
         data = cb.get("data") or ""
         callback_id = cb.get("id")
@@ -608,7 +613,7 @@ class BaleApp:
     def bridge_send(self, chat_id, msg, user_text):
         """Pass one message to the linked Telegram chat and say whether it arrived."""
         try:
-            bridge.service.relay(PLATFORM_BALE, chat_id, self.bridge_item(msg, user_text))
+            warning = bridge.service.relay(PLATFORM_BALE, chat_id, self.bridge_item(msg, user_text))
         except BridgeError as e:
             self.send(chat_id, f"❌ {e}")
             return
@@ -618,6 +623,8 @@ class BaleApp:
             self.send(chat_id, "❌ انتقال انجام نشد؛ کمی بعد دوباره امتحان کنید.")
             return
         self.send(chat_id, messages.BRIDGE_SENT.format(peer=bridge_commands.peer_label(PLATFORM_BALE)))
+        if warning:
+            self.send(chat_id, warning)
 
     def send_bridge(self, chat_id, item):
         """Delivery of something that came from Telegram (called from the Telegram thread). Raises when Bale refuses."""

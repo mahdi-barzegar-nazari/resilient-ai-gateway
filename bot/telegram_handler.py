@@ -33,6 +33,7 @@ from services.media_service import (
 from services.tools import TOOLS, run_tool, split_command
 from services.web_service import fetch_web_context
 from utils.formatters import split_message, strip_code_spans, to_telegram_html
+from utils import limits
 from utils.security import is_authorized, redact_secrets, short_err
 
 log = logging.getLogger(__name__)
@@ -41,8 +42,10 @@ log = logging.getLogger(__name__)
 def _admitted(user_id, chat_id):
     """Allow-list first, then the admin ban list: either drops the message silently, before the rate limiter.
 
-    A message that gets through is noted for the admin panel's activity numbers.
+    A message that gets through is noted for the admin panel's activity numbers. Every update passes through here first, so this is
+    also where the usage limits are lifted for an admin (and re-imposed for everybody else): see ``utils/limits.py``.
     """
+    limits.set_unlimited(admin.is_admin(PLATFORM_TELEGRAM, user_id))
     if not is_authorized(user_id) or bans.is_banned(PLATFORM_TELEGRAM, user_id):
         return False
     stats.touch(PLATFORM_TELEGRAM, user_id, chat_id)
@@ -185,6 +188,8 @@ class TelegramApp:
         decision = check_rate_limit(PLATFORM_TELEGRAM, user_id, long_mode=long_mode)
         if decision.notify:
             self.reply(message, messages.rate_limited_text(decision.retry_after))
+        elif decision.warning:
+            self.reply(message, decision.warning, escape=True)   # an admin's heads-up; the request goes on
         return decision.allowed
 
     # ------------------------------------------------------------ sending
@@ -648,7 +653,7 @@ class TelegramApp:
         try:
             if message.content_type != "text":
                 self.bot.send_chat_action(chat_id, 'upload_document')
-            bridge.service.relay(PLATFORM_TELEGRAM, chat_id, self._bridge_item(message))
+            warning = bridge.service.relay(PLATFORM_TELEGRAM, chat_id, self._bridge_item(message))
         except BridgeError as e:
             self.reply(message, f"❌ {e}", escape=True)
             return
@@ -658,6 +663,8 @@ class TelegramApp:
             self.reply(message, "❌ انتقال انجام نشد؛ کمی بعد دوباره امتحان کنید.")
             return
         self.reply(message, messages.BRIDGE_SENT.format(peer=peer))
+        if warning:
+            self.reply(message, warning, escape=True)
 
     def send_bridge(self, chat_id, item):
         """Delivery of something that came from Bale (called from the Bale thread). Raises when Telegram refuses."""
@@ -703,7 +710,7 @@ class TelegramApp:
         if is_pdf and not clients.gemini_client:
             self.reply(message, PDF_NEEDS_GEMINI_TEXT)
             return
-        limit = config.MAX_PDF_BYTES if is_pdf else config.MAX_FILE_BYTES
+        limit = config.MAX_PDF_BYTES if is_pdf else limits.cap(config.MAX_FILE_BYTES)
         too_big = pdf_too_big_text() if is_pdf else file_service.too_big_text()
         if (doc.file_size or 0) > limit:
             self.reply(message, too_big)
@@ -748,7 +755,7 @@ class TelegramApp:
     def on_voice(self, message):
         is_voice = message.voice is not None
         media = message.voice or message.audio
-        if media.duration and media.duration > config.MAX_AUDIO_SECONDS:  # Telegram reports seconds
+        if media.duration and media.duration > limits.cap(config.MAX_AUDIO_SECONDS):  # Telegram reports seconds
             self.reply(message, messages.voice_too_long_text(config.MAX_AUDIO_SECONDS))
             return
 

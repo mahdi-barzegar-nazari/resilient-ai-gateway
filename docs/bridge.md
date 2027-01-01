@@ -41,7 +41,7 @@ Stickers are not. Messages that arrive are marked "📨 از تلگرام" / "�
 - **20 MB per file** (`BRIDGE_MAX_BYTES`). Both Bot APIs let a bot *download* at most 20 MB (Telegram documents it; so does Bale's
   documentation), while sending allows 50 MB, so 20 MB is the ceiling of a file that has to be downloaded first. A bigger one is
   refused before it is downloaded.
-- `BRIDGE_DAILY_FILES` (200) files per chat and UTC day; `0` means no cap.
+- `BRIDGE_DAILY_FILES` (200) files per chat and UTC day; `0` means no cap. Admins (`ADMIN_TELEGRAM_IDS` / `ADMIN_BALE_IDS`) have no quota; after `ADMIN_WARN_FILES` (500) files in a day they get one heads-up and everything still goes through. The 20 MB size limit applies to everybody.
 - The bot downloads the file and uploads it again, so a big file occupies the Bale polling thread for a few seconds.
 - **Privacy:** files pass through the machine that runs the bot (Render) and are not stored there. Do not use this with a bot that
   somebody else runs: its owner can see everything that passes.

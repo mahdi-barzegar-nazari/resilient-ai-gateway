@@ -12,8 +12,10 @@ import time
 from dataclasses import dataclass, replace
 
 import config
+from core import usage_watch
 from core.session import PLATFORM_BALE, PLATFORM_TELEGRAM
 from services.bridge_store import MemoryLinkStore, StoreError, make_store
+from utils import limits
 from utils.security import redact_secrets
 
 log = logging.getLogger(__name__)
@@ -212,9 +214,12 @@ class BridgeService:
 
     # ------------------------------------------------------------ relaying
     def _take_quota(self, platform, chat_id):
+        """Count one file against the day's quota. An admin has no quota; a heavy day returns a heads-up text instead (else None)."""
+        if limits.unlimited():
+            return usage_watch.watch.note(usage_watch.FILES, platform, chat_id)
         limit = config.BRIDGE_DAILY_FILES
         if not limit:
-            return
+            return None
         day = int(self.clock() // DAY_SECONDS)
         with self._lock:
             used = self._quota.get((platform, chat_id))
@@ -223,6 +228,7 @@ class BridgeService:
             if used[1] >= limit:
                 raise BridgeError(f"سهمیه‌ی امروز ({limit} فایل) تمام شد؛ فردا دوباره امتحان کنید.")
             used[1] += 1
+        return None
 
     def check_size(self, size):
         """Refuse a file that is known to be too big, before it is downloaded (``size`` may be None)."""
@@ -230,7 +236,10 @@ class BridgeService:
             raise BridgeError(too_big_text())
 
     def relay(self, platform, chat_id, item):
-        """Deliver ``item`` to the partner of this chat. Raises ``BridgeError`` with a safe Persian text on any refusal or failure."""
+        """Deliver ``item`` to the partner of this chat. Raises ``BridgeError`` with a safe Persian text on any refusal or failure.
+
+        Returns ``None``, or a heads-up text for an admin who has relayed a lot of files today (nothing was refused).
+        """
         found = self.partner(platform, chat_id)
         if found is None:
             raise BridgeError(NOT_LINKED_TEXT)
@@ -242,17 +251,18 @@ class BridgeService:
             if not item.text.strip():
                 raise BridgeError("پیام خالی است.")
             self._deliver(target, target_chat, replace(item, text=f"{origin}:\n{item.text}"))
-            return
+            return None
         if not item.data:
             raise BridgeError("فایل خالی است.")
         self.check_size(len(item.data))
-        self._take_quota(platform, chat_id)
+        warning = self._take_quota(platform, chat_id)
         caption, rest = item.caption.strip(), ""
         if len(caption) > CAPTION_LIMIT:
             caption, rest = caption[:CAPTION_LIMIT], caption[CAPTION_LIMIT:]
         self._deliver(target, target_chat, replace(item, caption=f"{origin}\n{caption}" if caption else origin))
         if rest:
             self._deliver(target, target_chat, Item("text", text="…" + rest))
+        return warning
 
     def notify(self, platform, chat_id, text):
         """Send a plain notice (no origin line) to a chat; failures are only logged."""

@@ -16,6 +16,7 @@ from collections import namedtuple
 import config
 from core.errors import ToolError
 from services import clients
+from utils import limits
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +56,8 @@ def speech_text(text):
 
 def limit_text(text, max_chars=None):
     """``(text, truncated)``: at most ``max_chars`` characters, cut after the last sentence end that fits (or hard at the limit)."""
+    if max_chars is None and limits.unlimited():
+        return text, False   # an admin hears the whole text
     max_chars = max_chars or config.TTS_MAX_CHARS
     if len(text) <= max_chars:
         return text, False

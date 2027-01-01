@@ -32,7 +32,7 @@ from collections import deque
 from dataclasses import dataclass
 
 import config
-from core import stats
+from core import stats, usage_watch
 from core.session import PLATFORM_BALE, PLATFORM_TELEGRAM
 
 # Tools that never reach Groq, Gemini or Tavily: they only call the free Wikipedia / ArXiv APIs, so they
@@ -96,10 +96,13 @@ class Decision:
     ``allowed``      the request may proceed (and was counted).
     ``notify``       only when not allowed: send the "wait N seconds" notice now. False means drop silently.
     ``retry_after``  only when not allowed: whole seconds until a request would be accepted again (>= 1).
+    ``warning``      only for an admin who has used a lot (``core/usage_watch.py``): a notice to send *before* going on. The request
+                     is allowed anyway.
     """
     allowed: bool
     notify: bool = False
     retry_after: int = 0
+    warning: str = ""
 
 
 ALLOWED = Decision(allowed=True)
@@ -226,11 +229,15 @@ def check_rate_limit(platform, user_id, long_mode=False):
 
     ``long_mode`` says the request runs with the long-mode output cap (:func:`is_long_request`), so it costs
     ``config.LONG_MODE_COST`` slots instead of one. An exempt user (:func:`exemption`) is always allowed and the limiter never
-    sees the request; it is still counted for the admin panel.
+    sees the request; it is still counted for the admin panel. An admin who has used a lot gets ``Decision.warning`` too.
     """
-    if is_exempt(platform, user_id):
-        decision = ALLOWED
-    else:
+    why = exemption(platform, user_id)
+    if why is None:
         decision = limiter.check(platform, user_id, request_cost(long_mode))
+    else:
+        decision = ALLOWED
+        warning = usage_watch.watch.note(usage_watch.REQUESTS, platform, user_id) if why == EXEMPT_ADMIN else None
+        if warning:
+            decision = Decision(allowed=True, warning=warning)
     stats.record_request(platform, user_id, decision.allowed)  # admin panel numbers; never raises
     return decision

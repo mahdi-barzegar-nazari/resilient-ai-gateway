@@ -184,6 +184,14 @@ LONG_MODE_COST = _env_number("LONG_MODE_COST", 3, int, 1)
 RATE_LIMIT_EXEMPT_TELEGRAM_IDS = _parse_user_ids(os.environ.get("RATE_LIMIT_EXEMPT_TELEGRAM_IDS", ""))
 RATE_LIMIT_EXEMPT_BALE_IDS = _parse_user_ids(os.environ.get("RATE_LIMIT_EXEMPT_BALE_IDS", ""))
 
+# Admins (ADMIN_TELEGRAM_IDS / ADMIN_BALE_IDS) skip every usage limit: the rate limiter, the daily bridge file quota, the reminder
+# caps, the /tr and /say text caps, the voice length and the document size cap (see utils/limits.py for what stays). The only
+# brake is a heads-up message, sent at most once per window and never blocking anything: after ADMIN_WARN_REQUESTS AI requests
+# within ADMIN_WARN_WINDOW_HOURS, or ADMIN_WARN_FILES bridge files within a day. 0 turns a notice off.
+ADMIN_WARN_REQUESTS = _env_number("ADMIN_WARN_REQUESTS", 300, int, 0)
+ADMIN_WARN_WINDOW_HOURS = _env_number("ADMIN_WARN_WINDOW_HOURS", 1.0, float, 0.1)
+ADMIN_WARN_FILES = _env_number("ADMIN_WARN_FILES", 500, int, 0)
+
 # ---------------------------------------------------------------- endpoints
 BALE_API_BASE = "https://tapi.bale.ai"
 

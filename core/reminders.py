@@ -14,6 +14,7 @@ import config
 from core.errors import ToolError
 from services import reminder_time
 from services.reminder_store import StoreError, make_store
+from utils import limits
 from utils.security import redact_secrets
 
 log = logging.getLogger(__name__)
@@ -89,23 +90,24 @@ class ReminderService:
             raise ToolError("متن یادآوری را هم بنویسید.\n\n" + reminder_time.USAGE)
         if repeat and not reminder_time.valid_rule(repeat):
             raise ToolError("قاعده‌ی تکرار نامعتبر است.")
-        if len(text) > config.REMINDER_MAX_CHARS:
+        free = limits.unlimited()   # an admin has no caps on length, how far ahead, or how many
+        if not free and len(text) > config.REMINDER_MAX_CHARS:
             raise ToolError(f"متن یادآوری بلند است (حداکثر {reminder_time.digits_fa(config.REMINDER_MAX_CHARS)} نویسه).")
         due = due.astimezone(timezone.utc)
         now = self.now()
         if due <= now:
             raise ToolError("این زمان گذشته است.")
-        if due > now + timedelta(days=config.REMINDER_MAX_DAYS):
+        if not free and due > now + timedelta(days=config.REMINDER_MAX_DAYS):
             raise ToolError(f"یادآوری حداکثر {reminder_time.digits_fa(config.REMINDER_MAX_DAYS)} روز جلوتر ممکن است.")
         if not self._load():
             raise ToolError(STORE_DOWN_TEXT)
         with self._lock:
-            if len(self._mine(platform, chat_id)) >= config.REMINDER_MAX_PENDING:
+            if not free and len(self._mine(platform, chat_id)) >= config.REMINDER_MAX_PENDING:
                 raise ToolError(
                     f"حداکثر {reminder_time.digits_fa(config.REMINDER_MAX_PENDING)} یادآور هم‌زمان ممکن است؛ "
                     "فهرست و حذف:\n`/reminders`\n`/remind_del شماره`"
                 )
-            if repeat and sum(1 for r in self._mine(platform, chat_id) if r.repeat) >= config.REMINDER_MAX_REPEATING:
+            if repeat and not free and sum(1 for r in self._mine(platform, chat_id) if r.repeat) >= config.REMINDER_MAX_REPEATING:
                 raise ToolError(
                     f"حداکثر {reminder_time.digits_fa(config.REMINDER_MAX_REPEATING)} یادآور تکرارشونده ممکن است؛ "
                     "فهرست و حذف:\n`/reminders`\n`/remind_del شماره`"

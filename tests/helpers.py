@@ -7,9 +7,10 @@ from types import SimpleNamespace
 from unittest import mock
 
 import config
-from core import admin, bans, bridge, ratelimit, stats
+from core import admin, bans, bridge, ratelimit, stats, usage_watch
 from core.session import sessions
 from services import clients, key_check, web_service
+from utils import limits
 from telebot.apihelper import ApiTelegramException
 
 
@@ -54,6 +55,9 @@ class BaseTestCase(unittest.TestCase):
         bans.clear()
         bridge.service.reset()   # links, codes and delivery functions of the Telegram <-> Bale bridge
         self.addCleanup(bridge.service.reset)
+        limits.set_unlimited(False)   # the admin switch is per thread and would otherwise leak from one test into the next
+        self.addCleanup(limits.set_unlimited, False)
+        usage_watch.watch.reset()
         patches = [
             mock.patch.object(config, "ALLOWED_USERS", []),
             mock.patch.object(config, "RATE_LIMIT_MAX", 0),  # off, so only the rate-limit tests ever hit it

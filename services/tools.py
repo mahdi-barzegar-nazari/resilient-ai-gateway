@@ -7,6 +7,7 @@ from core.errors import ToolError
 from services.ai_router import process_ai_query
 from services.knowledge_service import tool_wiki, tool_arxiv, tool_arxiv_full
 from services.web_service import tool_read
+from utils import limits
 from utils.security import short_err
 
 DEBUG_SYSTEM_PROMPT = """
@@ -81,7 +82,7 @@ def tool_translate(arg, model_name=None):
             "ترجمه به زبان دلخواه (en, fa, ar, tr, de, fr, es, it, ru, zh, ja, ko ...):\n"
             "`/tr de متن`"
         )
-    if len(text) > config.TRANSLATE_MAX_CHARS:
+    if len(text) > limits.cap(config.TRANSLATE_MAX_CHARS):
         raise ToolError(f"متن بیش از {config.TRANSLATE_MAX_CHARS} نویسه است؛ آن را در چند بخش بفرستید.")
     code = code or auto_target(text)
     target = LANGUAGES[code][0]
