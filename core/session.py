@@ -1,19 +1,24 @@
 """Per-chat session state shared by every platform adapter.
 
 A session is addressed by ``(platform, chat_id)``: the same numeric chat id on Telegram
-and on Bale never collides. State lives in memory only, so it is reset on restart.
+and on Bale never collides. State lives in memory; the switches a person sets (``SAVED_FLAGS`` and the model choice) are also kept in
+Supabase when it is configured (core/chat_settings.py), so a restart no longer resets them. A history is never kept.
 """
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 import config
+from core import chat_settings
 
 PLATFORM_TELEGRAM = "tg"
 PLATFORM_BALE = "bale"
 
 PENDING_TTL_SECONDS = 300   # how long the bot waits for the text a menu button asked for
+
+MODEL_CHOICES = ("fast", "smart", "gemini")          # what /fast, /smart and /gemini pick; saved by name, not by model id
+SAVED_FLAGS = ("memory_on", "exam_mode", "long_mode", "show_model", "voice_replies", "bridge_on")
 
 SETTING_ACTIONS = (
     "fast", "smart", "gemini",
@@ -40,10 +45,56 @@ class Session:
     bridge_on: bool = False              # bridge mode: what this chat sends goes to the linked chat of the other platform, not to the AI
     pending_tool: str = ""               # a menu button was pressed: the next plain text is that tool's input (Telegram menu)
     pending_until: float = 0.0           # time.monotonic() deadline of ``pending_tool``
+    history_epoch: int = 0               # bumped whenever the history is cleared: an answer that began before cannot be stored
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+    history_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+    on_change: Optional[Callable] = field(default=None, repr=False, compare=False)   # called with the session after a saved switch changed
+
+    # ------------------------------------------------------------ what survives a restart
+    def model_choice(self):
+        """``fast``, ``smart`` or ``gemini`` when the model is one of those picks (None for any other model)."""
+        for choice, name in (("fast", config.MODEL_FAST), ("smart", config.MODEL_SMART), ("gemini", config.MODEL_GEMINI)):
+            if self.model == name:
+                return choice
+        return None
+
+    def to_saved(self):
+        """The switches that are kept across restarts, as a small JSON-able dict. Never a message, a history or a file."""
+        data = {flag: bool(getattr(self, flag)) for flag in SAVED_FLAGS}
+        choice = self.model_choice()
+        if choice:
+            data["model"] = choice
+        return data
+
+    def apply_saved(self, data):
+        """Start from saved settings. Anything unknown or of the wrong type is ignored (a row is data, not trusted code)."""
+        if not isinstance(data, dict):
+            return
+        for flag in SAVED_FLAGS:
+            if isinstance(data.get(flag), bool):
+                setattr(self, flag, data[flag])
+        choice = data.get("model")
+        if choice in MODEL_CHOICES:
+            self.model = {"fast": config.MODEL_FAST, "smart": config.MODEL_SMART, "gemini": config.MODEL_GEMINI}[choice]
+
+    def set_bridge_on(self, on):
+        before = self.to_saved()
+        self.bridge_on = bool(on)
+        self._notify(before)
+
+    def _notify(self, before):
+        if self.on_change is not None and self.to_saved() != before:
+            self.on_change(self)
 
     def apply_action(self, action):
         """Apply one of SETTING_ACTIONS. Returns False for an unknown action."""
+        before = self.to_saved()
+        if not self._apply(action):
+            return False
+        self._notify(before)
+        return True
+
+    def _apply(self, action):
         if action == "fast":
             self.model = config.MODEL_FAST
         elif action == "smart":
@@ -54,7 +105,7 @@ class Session:
             self.memory_on = True
         elif action == "memory_off":
             self.memory_on = False
-            self.history = []
+            self.clear_history(keep_last_answer=True)
         elif action == "exam_on":
             self.exam_mode = True
         elif action == "exam_off":
@@ -90,16 +141,27 @@ class Session:
         self.pending_tool = ""
         self.pending_until = 0.0
 
-    def remember(self, user_text, answer):
-        """Append one exchange and keep only the most recent messages."""
-        self.history.append({"role": "user", "content": user_text})
-        self.history.append({"role": "assistant", "content": answer})
-        if len(self.history) > config.MAX_HISTORY_MESSAGES:
-            self.history = self.history[-config.MAX_HISTORY_MESSAGES:]
+    def remember(self, user_text, answer, epoch=None):
+        """Append one exchange and keep only the most recent messages.
 
-    def clear_history(self):
-        self.history = []
-        self.last_answer = ""
+        ``epoch`` is ``history_epoch`` as it was when the answer was asked for: when the history was cleared meanwhile
+        (``/clear`` during a slow answer) the exchange is dropped, not put back. Returns whether it was stored.
+        """
+        with self.history_lock:
+            if epoch is not None and epoch != self.history_epoch:
+                return False
+            self.history.append({"role": "user", "content": user_text})
+            self.history.append({"role": "assistant", "content": answer})
+            if len(self.history) > config.MAX_HISTORY_MESSAGES:
+                self.history = self.history[-config.MAX_HISTORY_MESSAGES:]
+            return True
+
+    def clear_history(self, keep_last_answer=False):
+        with self.history_lock:
+            self.history = []
+            self.history_epoch += 1
+            if not keep_last_answer:
+                self.last_answer = ""
 
 
 class SessionStore:
@@ -115,6 +177,8 @@ class SessionStore:
             session = self._sessions.get(key)
             if session is None:
                 session = self._sessions[key] = Session()
+                session.apply_saved(chat_settings.service.saved(platform, chat_id))
+                session.on_change = lambda changed, p=platform, c=chat_id: chat_settings.service.changed(p, c, changed.to_saved())
             return session
 
     def peek(self, platform, chat_id):

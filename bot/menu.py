@@ -16,7 +16,8 @@ import config
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 PAGE_MAIN, PAGE_MODEL, PAGE_SETTINGS, PAGE_TOOLS, PAGE_REMINDERS, PAGE_BRIDGE = "main", "model", "set", "tools", "rem", "br"
-PAGES = (PAGE_MAIN, PAGE_MODEL, PAGE_SETTINGS, PAGE_TOOLS, PAGE_REMINDERS, PAGE_BRIDGE)
+PAGE_NOTES, PAGE_EXPENSES = "notes", "exp"
+PAGES = (PAGE_MAIN, PAGE_MODEL, PAGE_SETTINGS, PAGE_TOOLS, PAGE_REMINDERS, PAGE_BRIDGE, PAGE_NOTES, PAGE_EXPENSES)
 
 MENU_PREFIX, ACTION_PREFIX, TOOL_PREFIX, BRIDGE_PREFIX = "m:", "cmd:", "t:", "b:"
 BRIDGE_ACTIONS = ("link", "unlink", "on", "off")
@@ -35,10 +36,19 @@ PROMPTS = {
     "say": "🔊 متنی را که باید با صدا خوانده شود بفرستید.",
     "remind": "⏰ زمان و متن یادآور را بنویسید، مثلاً:\n`30m قرص`\nیا:\n`فردا 9:00 جلسه`\nیا تکراری:\n`هر روز 8:00 ورزش`",
     "remind_del": "🗑 شماره‌ی یادآور را بفرستید (یا all برای حذف همه).",
+    "note": "📝 متن یادداشت را بفرستید.",
+    "notes_find": "🔎 کلمه‌ای را که می‌خواهید در یادداشت‌ها پیدا شود بفرستید.",
+    "note_del": "🗑 شماره‌ی یادداشت را بفرستید (یا all برای حذف همه).",
+    "send": "📤 متن یا لینکی را که باید یک‌بار به آن طرف برود بفرستید.",
+    "spent": "💰 مبلغ، دسته و توضیح را بفرستید، مثلاً:\n`45k غذا ناهار با علی`\nمبلغ می‌تواند 45000 یا 45,000 یا «45 هزار» باشد.",
+    "report_for": "📊 بازه را بفرستید: today (امروز)، week (۷ روز اخیر) یا ماه شمسی، مثلاً:\n`1405/09`",
+    "spent_del": "🗑 شماره‌ی هزینه را بفرستید (یا last برای آخرین مورد، یا all برای حذف همه).",
+    "today_daily": "☀️ ساعت پیام صبحگاهی را بفرستید، مثلاً:\n`7:30`\nبرای خاموش کردن: off",
+    "review_daily": "⏰ ساعت مرور روزانه را بفرستید، مثلاً:\n`20:00`\nبرای خاموش کردن: off",
 }
 TELEGRAM_ONLY_TOOLS = ("web",)
 # Tool buttons that run at once, without asking for text
-INSTANT_TOOLS = ("quiz", "say_last", "reminders")
+INSTANT_TOOLS = ("quiz", "say_last", "reminders", "notes", "review", "today", "report", "export")
 
 CANCEL_TEXT = "لغو شد."
 NO_LAST_ANSWER = "هنوز پاسخی برای خواندن نیست."
@@ -66,6 +76,7 @@ def main_rows(bridge=None, telegram=True):
     rows = [
         [("🤖 مدل", MENU_PREFIX + PAGE_MODEL), ("⚙️ تنظیمات", MENU_PREFIX + PAGE_SETTINGS)],
         [("🛠 ابزارها", MENU_PREFIX + PAGE_TOOLS), ("⏰ یادآورها", MENU_PREFIX + PAGE_REMINDERS)],
+        [("📝 یادداشت‌ها", MENU_PREFIX + PAGE_NOTES), ("💰 هزینه‌ها", MENU_PREFIX + PAGE_EXPENSES)],
     ]
     if bridge is not None:
         rows.append([(f"🌉 پل {_peer(telegram)}", MENU_PREFIX + PAGE_BRIDGE)])
@@ -107,6 +118,7 @@ def tools_rows(telegram=True):
         [("🔗 متن صفحه‌ی وب", "read"), ("🐞 رفع باگ", "debug")],
         [("🔊 خواندن متن", "say"), ("🔊 خواندن آخرین پاسخ", "say_last")],
         [("📝 آزمون واژگان", "quiz"), ("📄 خلاصه‌ی کامل مقاله", "arxiv_full")],
+        [("💾 پشتیبان داده‌ها", "export")],
     ]
     rows = []
     for pair in pairs:
@@ -120,6 +132,26 @@ def reminders_rows():
     return [
         [("➕ یادآور جدید", TOOL_PREFIX + "remind")],
         [("📋 فهرست من", TOOL_PREFIX + "reminders"), ("🗑 حذف", TOOL_PREFIX + "remind_del")],
+        [("☀️ برنامه‌ی امروز", TOOL_PREFIX + "today"), ("🌅 پیام صبحگاهی", TOOL_PREFIX + "today_daily")],
+        [_back()],
+    ]
+
+
+def notes_rows():
+    return [
+        [("➕ یادداشت جدید", TOOL_PREFIX + "note")],
+        [("📋 آخرین‌ها", TOOL_PREFIX + "notes"), ("🔎 جستجو", TOOL_PREFIX + "notes_find")],
+        [("🗑 حذف", TOOL_PREFIX + "note_del")],
+        [("📚 مرور تصادفی", TOOL_PREFIX + "review"), ("⏰ مرور روزانه", TOOL_PREFIX + "review_daily")],
+        [_back()],
+    ]
+
+
+def expenses_rows():
+    return [
+        [("➕ ثبت هزینه", TOOL_PREFIX + "spent")],
+        [("📊 گزارش این ماه", TOOL_PREFIX + "report"), ("🗓 بازه‌ی دیگر", TOOL_PREFIX + "report_for")],
+        [("🗑 حذف", TOOL_PREFIX + "spent_del")],
         [_back()],
     ]
 
@@ -134,6 +166,7 @@ def bridge_rows(bridge, telegram=True):
         return [[(f"🔗 اتصال به {_peer(telegram)}", BRIDGE_PREFIX + "link")], [_back()]]
     return [
         [(_mark(bridge.on, f"حالت پل (ارسال به {_peer(telegram)})"), BRIDGE_PREFIX + ("off" if bridge.on else "on"))],
+        [("📤 ارسال یک‌باره‌ی متن یا لینک", TOOL_PREFIX + "send")],
         [("🔌 قطع اتصال", BRIDGE_PREFIX + "unlink")],
         [_back()],
     ]
@@ -271,6 +304,10 @@ def page_parts(name, session, telegram=True, bridge=None):
         return "🛠 <b>ابزارها</b>\nیکی را بزنید؛ اگر متنی لازم باشد همان‌جا می‌پرسم.", tools_rows(telegram)
     if name == PAGE_REMINDERS:
         return "⏰ <b>یادآورها</b>\nتاریخ شمسی و یادآور تکراری هم پشتیبانی می‌شود.", reminders_rows()
+    if name == PAGE_NOTES:
+        return "📝 <b>یادداشت‌ها</b>\nنکته‌ها را نگه می‌دارم تا بعداً با یک کلمه پیدایشان کنید.", notes_rows()
+    if name == PAGE_EXPENSES:
+        return "💰 <b>هزینه‌ها</b>\nهر هزینه را با مبلغ و یک دسته ثبت کنید؛ گزارش ماهانه بر اساس دسته است.", expenses_rows()
     return welcome_text(session, bridge), main_rows(bridge, telegram)
 
 

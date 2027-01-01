@@ -27,7 +27,7 @@ A cross-platform **Telegram + Bale** AI assistant that keeps answering when a pr
 
 It is designed as a **network-boundary gateway**: users on a restricted national network talk to a domestic messenger, and this server, running outside, talks to the international AI APIs and websites on their behalf.
 
-The codebase is layered (`bot → core → services → utils`), every behaviour listed below is pinned by an offline regression test, and the whole suite of 1035 tests runs in well under a second with no API keys.
+The codebase is layered (`bot → core → services → utils`), every behaviour listed below is pinned by an offline regression test, and the whole suite of 2080 tests runs in a few seconds with no API keys.
 
 ## Features
 
@@ -50,14 +50,16 @@ The codebase is layered (`bot → core → services → utils`), every behaviour
   `ADMIN_BALE_IDS` (off while both are empty): live counters, API-key status with a one-request-per-key test, top users,
   runtime switches for the search planner and the rate limit, temporary bans and a redacted error log. It changes things
   in memory only and never shows a key, a token or a message text. See [Admin panel](#admin-panel).
-- **Multimodal input.** Voice notes (Whisper), images and PDFs (Gemini), links (Tavily Extract), and text, code, `.docx` and `.zip` documents (read inside the bot, so Groq can answer them too).
+- **Multimodal input.** Voice notes (Whisper, Gemini as backup), images and PDFs (Gemini), links (Tavily Extract), and text, code, `.docx` and `.zip` documents (read inside the bot, so Groq can answer them too).
 - **Smart web search.** A tiny planner call (fast Groq model, Gemini as backup) decides whether a message needs fresh
   web data and writes the search query from the last few messages, so a follow-up like "and the euro?" works. It serves
   every engine, identical queries are cached for 10 minutes, and an answer that used the web ends with up to three
-  source links under «منابع:». If the planner fails, the old keyword heuristic takes over.
+  source links under «منابع:», with their dates when known. News, "latest" and "recent" questions are limited by date
+  in code (searched again without the limit, and saying so, when that finds nothing), and technical or world topics
+  are searched in English. If the planner fails, the old keyword heuristic takes over.
 - **Message-safe output.** Code-fence-aware chunking, HTML escaping with plain-text fallback.
 - **Privacy-first defaults.** Conversation memory is **off** until the user opts in; secrets are redacted from every log line.
-- **Tested without the network.** 1035 unit tests run in well under a second, with no API keys.
+- **Tested without the network.** 2080 unit tests run in a few seconds, with no API keys.
 
 ### Capabilities
 
@@ -65,17 +67,18 @@ The codebase is layered (`bot → core → services → utils`), every behaviour
 |---|:---:|:---:|---|
 | Text chat with model switching (`/fast` `/smart` `/gemini`) | ✅ | ✅ | Groq (Qwen / GPT-OSS-120B) · Gemini |
 | Automatic provider failover | ✅ | ✅ | `services/ai_router.py` |
-| Voice → text → answer | ✅ | ✅ | Whisper via Groq |
+| Voice → text → answer | ✅ | ✅ | Whisper via Groq, Gemini as backup |
 | Image understanding | ✅ | ✅ | Gemini |
 | PDF reading, summaries, exercise solving | ✅ | ✅ | Gemini (native `application/pdf`) |
 | Text, code, `.docx`, `.zip` documents | ✅ | ✅ | Any provider (text is extracted in the bot; limits in `config.py`) |
+| Reply to a message, photo, file or voice note with a question about it | ✅ | ✅ | the same engines as for what was replied to |
 | Link summarisation (send a URL) | ✅ | ✅ | Tavily Extract + LLM |
 | Live web context for fresh questions, with source links | ✅ | ✅ | Search planner (fast Groq model) → Tavily Search → Google News RSS fallback |
 | `/read` (page text proxy), `/wiki`, `/arxiv`, `/arxiv_full` | ✅ | ✅ | Tavily · MediaWiki API · ArXiv API |
 | `/debug` (error → root cause → fixed code) | ✅ | ✅ | Dedicated prompt, long-output mode |
 | `/quiz` multiple-choice trainer with adaptive difficulty | ✅ buttons or typing | ✅ typing | LLM with a strict JSON contract |
 | Exam mode (single-line answer-sheet output) | ✅ | ✅ | Dedicated prompt + low temperature |
-| Two-level inline menu (model, settings, tools, reminders) | ✅ | ✅ | Telegram also has the "/" command menu |
+| Two-level inline menu (model, settings, tools, reminders, notes, expenses) | ✅ | ✅ | Both also get the "/" command list, set at start-up |
 | Allow-list access control | ✅ | ✅ | `ALLOWED_USERS` |
 | Per-user rate limit (sliding window, long mode weighted, exempt ids) | ✅ | ✅ | `core/ratelimit.py` |
 | Output-token caps per mode on Groq and Gemini | ✅ | ✅ | `services/ai_router.py` |
@@ -104,7 +107,7 @@ Each provider also accepts several keys (`GROQ_API_KEYS`, `GEMINI_API_KEYS`, `TA
 | Variable | Required | Purpose |
 |---|:---:|---|
 | `TELEGRAM_BOT_TOKEN` / `BALE_BOT_TOKEN` | one of them | Bot credentials. With only one set, only that platform runs. |
-| `GROQ_API_KEY` | one of the AI keys | Text models and Whisper |
+| `GROQ_API_KEY` | one of the AI keys | Text models and Whisper (voice notes fall back to Gemini) |
 | `GEMINI_API_KEY` | one of the AI keys | Fallback text, **images, PDFs** |
 | `TAVILY_API_KEY` | optional | Web search, link summaries, `/read` |
 | `FALLBACK_API_KEY` `FALLBACK_API_KEYS` | optional | A third, last-resort text provider, used only when Groq and Gemini both fail. Any OpenAI-compatible API; by default OpenRouter (free models: about 50 requests a day). `FALLBACK_BASE_URL` (https), `MODEL_FALLBACK` (`openrouter/free`), `FALLBACK_LABEL`, `FALLBACK_MAX_TOKENS` (1500) and `FALLBACK_TIMEOUT_SECONDS` (45) tune it. |
@@ -112,14 +115,18 @@ Each provider also accepts several keys (`GROQ_API_KEYS`, `GEMINI_API_KEYS`, `TA
 | `KEY_MAX_ATTEMPTS` `KEY_RETRY_BUDGET_SECONDS` | optional | Rotation bounds: keys tried per request (default 3) and the time after which no further key is tried (default 90 s) |
 | `KEY_COOLDOWN_RATE_LIMIT` `KEY_COOLDOWN_RATE_LIMIT_MAX` `KEY_COOLDOWN_TRANSIENT` `KEY_COOLDOWN_AUTH` | optional | Seconds a key is skipped after: a 429 without `Retry-After` (60), the cap for `Retry-After` (300), a timeout, connection error or 5xx (15), a 401/403 (3600) |
 | `SEARCH_PLANNER_ENABLED` `SEARCH_PLANNER_TIMEOUT_SECONDS` `SEARCH_CACHE_TTL_SECONDS` | optional | Smart web search. The planner is on by default (`false` = keyword heuristic only); one planner call may take 4 s at most (minimum 0.5); identical search queries are reused for 600 s (`0` turns the cache off) |
-| `ALLOWED_USERS` | recommended | Comma-separated numeric ids; empty = open to everyone |
+| `ALLOWED_USERS` | recommended | Numeric ids separated by commas (spaces and `;` work too; a Bale group id is negative); unset or empty = open to everyone. If it is set but holds **no** valid id (a typo, an `@name`), the bot is **locked** (only admins get in) and the start-up log says so, instead of silently opening to everybody. An entry that is not a number is ignored and counted in the log. |
 | `ADMIN_TELEGRAM_IDS` `ADMIN_BALE_IDS` | optional | Comma-separated numeric ids allowed to use the private `/admin` panel. The two platforms have separate id spaces. Both empty = panel disabled for everyone. See [Admin panel](#admin-panel). |
+| `GET_MAX_BYTES` `GET_TIMEOUT_SECONDS` | optional | `/get`: largest file (20971520) and longest download in seconds (120) |
 | `RATE_LIMIT_MAX` `RATE_LIMIT_WINDOW_SECONDS` | optional | Per-user rate limit: AI-consuming requests allowed per window, counted separately for each platform (defaults: 20 per 60 s). `RATE_LIMIT_MAX=0` turns it off. |
 | `LONG_MODE_COST` | optional | Slots of the rate-limit window that one request made in long mode uses instead of one (default 3, at least 1, never more than `RATE_LIMIT_MAX`, so long mode always stays possible). `1` = no weighting. Exam mode and every command still cost one slot. Also changeable at runtime with `/admin long`. |
 | `RATE_LIMIT_EXEMPT_TELEGRAM_IDS` `RATE_LIMIT_EXEMPT_BALE_IDS` | optional | Comma-separated numeric ids that skip the rate limiter and nothing else: the allow-list and the ban list still apply, their usage is still counted for the admin panel, and the output caps still apply. Ids in `ADMIN_TELEGRAM_IDS` / `ADMIN_BALE_IDS` are always exempt as well, and admins are exempt from the other usage limits too (the next row). |
 | `ADMIN_WARN_REQUESTS` `ADMIN_WARN_WINDOW_HOURS` `ADMIN_WARN_FILES` | optional | Admins have no usage limits: no rate limit, no daily bridge file quota, no reminder caps, no `/tr` and `/say` text caps, no voice-length cap and no size cap for text, code, `.docx` and `.zip` files. The only brake is one heads-up message, never blocking, after `ADMIN_WARN_REQUESTS` AI requests (default 300) within `ADMIN_WARN_WINDOW_HOURS` hours (1), or `ADMIN_WARN_FILES` bridge files (500) within a day; `0` turns a notice off. Limits that a platform, a model or security enforce stay for everyone: the 20 MB Bot API download, the PDF size Gemini accepts inline, the output-token caps, the zip-bomb guards, the text handed to the model. |
 | `MAX_FILE_BYTES` `FILE_TEXT_MAX_CHARS` `ZIP_MAX_MEMBERS` `ZIP_MAX_MEMBER_BYTES` `ZIP_MAX_TOTAL_BYTES` | optional | Limits for text, code, `.docx` and `.zip` documents: download size (default 5 MB), characters handed to the model (20000), and for zips the number of files looked at (40), the uncompressed size of one member (1 MB) and of all members together (5 MB). |
-| `SUPABASE_URL` `SUPABASE_KEY` | optional | Keep `/remind` reminders across restarts: the project URL (https) and the **secret** key of a free Supabase project. Without both they are kept in memory only. Setup in [docs/reminders.md](docs/reminders.md). |
+| `SUPABASE_URL` `SUPABASE_KEY` | optional | Keep `/remind` reminders across restarts: the project URL (https) and the **secret** key of a free Supabase project. Without both they are kept in memory only. Setup in [docs/reminders.md](docs/reminders.md). The same project can also keep each chat's settings across restarts: [docs/settings.md](docs/settings.md). |
+| `NOTE_MAX_CHARS` `NOTE_MAX_PER_CHAT` `NOTE_LIST_ITEMS` | optional | Notes: longest note (2000 characters), notes one chat may keep (500), notes shown by one `/notes` (15). Admins have no caps. |
+| `EXPENSE_CURRENCY` `EXPENSE_MAX_PER_CHAT` `EXPENSE_REPORT_ROWS` | optional | Expenses: the word shown after amounts (`تومان`), rows one chat may keep (20000, admins no cap) and rows one report reads (5000) |
+| `REVIEW_DEFAULT_COUNT` `REVIEW_MAX_COUNT` | optional | `/review`: random notes shown by default (3) and at most (8) |
 | `REMINDER_MAX_REPEATING` `REMINDER_MIN_REPEAT_MINUTES` | optional | Repeating reminders (`/remind هر روز 8:00 text`): at most this many per chat (5, `0` = off) and the shortest interval in minutes (15) |
 | `REMINDER_TZ` `REMINDER_MAX_PENDING` `REMINDER_MAX_DAYS` `REMINDER_MAX_CHARS` `REMINDER_CHECK_SECONDS` `REMINDER_KEEPALIVE_HOURS` | optional | Reminder time zone (`Asia/Tehran`), waiting reminders per chat (20), days ahead (366), text length (500), delivery check interval (20 s) and the Supabase keep-alive read interval (12 h, `0` = off) |
 | `TRANSLATE_MAX_CHARS` | optional | Longest text `/tr` accepts (default 8000). |
@@ -156,16 +163,31 @@ mock a call fails loudly instead of hanging. CI runs the suite on Python 3.10 �
 │   ├── telegram_handler.py    # TelegramApp: handlers, rendering
 │   ├── menu.py       # Button menu shared by Telegram and Bale: pages, keyboards, tool prompts
 │   ├── bale_handler.py        # BaleApp: polling client, media, routing
-│   └── messages.py            # user-facing texts
+│   ├── messages.py            # user-facing texts
+│   └── bridge_commands.py     # bridge commands shared by both messengers
 ├── core/
 │   ├── session.py             # Session + SessionStore (per platform and chat)
 │   ├── pipeline.py            # run_chat: links → router → memory
+│   ├── reply_context.py       # a replied-to message as context
 │   ├── ratelimit.py           # per-user rate limit (sliding window, long mode weighted, exempt ids)
 │   ├── admin.py               # /admin panel: access check, commands, runtime settings (shared by both messengers)
 │   ├── stats.py               # in-memory counters, per-user usage, error log (bounded, thread-safe)
 │   ├── bans.py                # temporary in-memory bans set from the admin panel
 │   ├── prompts.py             # system prompts, failover notes
-│   └── errors.py
+│   ├── errors.py
+│   ├── bridge.py              # Telegram ⇄ Bale bridge
+│   ├── chat_settings.py       # per-chat settings kept in Supabase
+│   ├── notes.py               # /note, /notes
+│   ├── reminders.py           # /remind and the delivery loop
+│   ├── review.py              # /review
+│   ├── today.py               # /today
+│   ├── daily_nudge.py         # the daily reminder behind /today and /review
+│   ├── expenses.py            # /spent, /report
+│   ├── export.py              # /export backup zip
+│   ├── download.py            # /get (admins)
+│   ├── pdf.py                 # /pdf (admins)
+│   ├── selfcheck.py           # /admin selfcheck
+│   └── usage_watch.py         # heavy-use notice for admins
 ├── services/
 │   ├── ai_router.py           # Groq ⇄ Gemini routing and failover
 │   ├── search_planner.py      # LLM search planner: needs the web? which query?
@@ -174,18 +196,35 @@ mock a call fails loudly instead of hanging. CI runs the suite on Python 3.10 �
 │   ├── key_check.py           # one tiny request per key, for /admin keys test
 │   ├── truncation.py          # did a provider stop at its output cap? (shared by the router and the key pool)
 │   ├── web_service.py         # search, result cache, sources, link extraction, /read
-│   ├── audio_service.py       # Whisper transcription
+│   ├── audio_service.py       # speech to text: Whisper, Gemini backup
 │   ├── media_service.py       # image and PDF prompts/metadata
 │   ├── knowledge_service.py   # Wikipedia and ArXiv
 │   ├── quiz_service.py        # JSON-contract quiz engine
 │   ├── tools.py               # /debug and the tool registry
-│   └── health_server.py       # tiny Flask health endpoint
+│   ├── health_server.py       # tiny Flask health endpoint
+│   ├── freshness.py           # date limits for news and latest questions
+│   ├── file_service.py        # text, code, .docx and .zip files
+│   ├── fetch_service.py       # safe download of a link
+│   ├── link_finder.py         # download links of a page
+│   ├── pdf_service.py         # PDFs of text and pictures
+│   ├── tts_service.py         # text to speech
+│   ├── reminder_time.py       # reading reminder times
+│   ├── paging.py              # Supabase reads past 1000 rows
+│   ├── note_store.py          # notes storage
+│   ├── reminder_store.py      # reminders storage
+│   ├── expense_store.py       # expenses storage
+│   ├── bridge_store.py        # bridge links storage
+│   └── settings_store.py      # settings storage
 ├── utils/
 │   ├── formatters.py          # chunking, HTML conversion, truncation
 │   ├── security.py            # allow-list, secret redaction
-│   └── log.py                 # redacting log formatter
-├── tests/                     # 1035 offline unit tests
-├── docs/                      # architecture notes, banner
+│   ├── log.py                 # redacting log formatter
+│   ├── limits.py              # the admin's no-limit switch
+│   ├── lanes.py               # ordered worker lanes
+│   └── rtl.py                 # Persian layout for PDFs
+├── tests/                     # 2080 offline unit tests
+├── assets/fonts/              # DejaVu Sans, for /pdf
+├── docs/                      # architecture and feature notes, banner
 ├── Dockerfile · render.yaml · .env.example
 ├── .github/                   # CI workflow, Dependabot
 └── README.md · README.fa.md · CHANGELOG.md · CONTRIBUTING.md · SECURITY.md · LICENSE
@@ -201,7 +240,7 @@ flowchart TD
     AUTH --> LIMIT["Per-user rate limit<br/>(AI-consuming actions only; long mode costs more, exempt ids skip it)"]
     LIMIT --> ROUTE{"Message type"}
 
-    ROUTE -->|"voice"| STT["audio_service<br/>Whisper via Groq"]
+    ROUTE -->|"voice"| STT["audio_service<br/>Whisper via Groq, Gemini backup"]
     ROUTE -->|"image or PDF"| MEDIA["media_service<br/>multimodal input"]
     ROUTE -->|"command"| TOOLS["tools, quiz, settings"]
     ROUTE -->|"text"| PIPE["core.pipeline.run_chat"]
@@ -320,7 +359,7 @@ enforced for ArXiv papers as well.
 **10. A polling loop that survives bad days.**
 Bale has no official SDK, so `BaleApp.run` implements long polling by hand: the offset advances *before* an
 update is handled (a poisoned update is skipped, not retried forever), one failing update never blocks the rest,
-network errors back off for 2 s and are logged once per outage instead of every retry.
+errors (no network or an error answer) back off from 2 s up to 30 s and are logged when they start or change, not on every retry.
 → `bot/bale_handler.py::poll_once/run` · `tests/test_bale_handler.py::PollingTests`
 
 **11. Access control everywhere.**
@@ -384,7 +423,7 @@ failover takes over, and the key pool does not rotate keys on it because every o
 
 | Command | What it does |
 |---|---|
-| `/start`, `/menu` (`/panel`) | Short welcome + two-level button menu: model, settings, tools, reminders, help |
+| `/start`, `/menu` (`/panel`) | Short welcome + two-level button menu: model, settings, tools, reminders, notes, expenses, help |
 | `/fast` `/smart` `/gemini` | Choose the engine |
 | `/memory_on` `/memory_off` `/clear` | Conversation memory (off by default) |
 | `/exam_on` `/exam_off` | Single-line "answer sheet" output for language tests |
@@ -392,8 +431,17 @@ failover takes over, and the key pool does not rotate keys on it because every o
 | `/tag_on` `/tag_off` | Optional last line naming the model that answered (e.g. `🧠 Gemini`); a fixed string, no extra tokens |
 | `/debug <error or code>` | Root cause → step-by-step fix → corrected code → prevention |
 | `/tr [language] <text>` | Translation only, no commentary. Without a language: Arabic-script text → English, anything else → Persian. `/tr de <text>` picks the target (en, fa, ar, tr, az, de, fr, es, it, pt, ru, uk, pl, nl, zh, ja, ko, hi, ur; English or Persian names work too). Max `TRANSLATE_MAX_CHARS` (8000) characters |
-| `/bridge` `/link <code>` `/unlink` `/bridge_on` `/bridge_off` | Telegram ⇄ Bale bridge: link the two bots once with a one-time code, then send text, photos, videos, voice and files (up to 20 MB) from one app to the other. Needs both bots; links survive restarts only with Supabase. See [docs/bridge.md](docs/bridge.md) |
+| `/bridge` `/link <code>` `/unlink` `/bridge_on` `/bridge_off` `/send` | Telegram ⇄ Bale bridge: link the two bots once with a one-time code, then send text, photos, videos, voice and files (up to 20 MB) from one app to the other. `/send` passes one text, link or replied-to message without the mode. Needs both bots; links survive restarts only with Supabase. See [docs/bridge.md](docs/bridge.md) |
 | `/remind <when> <text>` `/reminders` `/remind_del <id\|all>` | Reminders: `/remind 30m call Ali`, `/remind 18:30 meeting`, `/remind فردا 9:00 text`, `/remind هر روز 8:00 text` (repeating), `/remind 1405/10/05 18:30 text`. Needs no AI. Survives restarts only with Supabase, see [docs/reminders.md](docs/reminders.md) |
+| `/note <text>` `/notes [words\|id]` `/note_del <id\|all>` | Personal notes: save, list the latest, search by words, show one in full, delete. Needs no AI. Survives restarts only with Supabase, see [docs/notes.md](docs/notes.md) |
+| `/review [n]` `/review_daily <HH:MM\|off>` | Go over a few random notes; a daily reminder to do it (an ordinary repeating reminder with a `/review` line). Needs no AI. See [docs/notes.md](docs/notes.md) |
+| `/today` `/today_daily <HH:MM\|off>` | The day's page (date, reminders due today, one random note) and a daily morning prompt for it. Needs no AI. See [docs/notes.md](docs/notes.md) |
+| `/spent <amount> [category] [note]` `/report [today\|week\|1405/09]` `/spent_del <id\|last\|all>` | Expense book: `/spent 45k food lunch`, a monthly report by category, delete. Needs no AI. Survives restarts only with Supabase, see [docs/expenses.md](docs/expenses.md) |
+| `/export` | One zip backup of this chat's notes, expenses and reminders, sent as a file. No import. Needs no AI. See [docs/export.md](docs/export.md) |
+| `/get <link>` | Admins only, private chat: the server fetches the link and sends it as a file (a web page as text, an arXiv abstract as its PDF). A page with download links, or a GitHub repository or release, gives a numbered list with buttons (`/get 2` also picks). Or Reply to a message with a link. Up to 20 MB (`GET_MAX_BYTES`, `GET_TIMEOUT_SECONDS`). Public http(s) addresses only. Needs `ADMIN_TELEGRAM_IDS` / `ADMIN_BALE_IDS`; not in the public help |
+| `/pdf <text or link>` | Admins only, private chat: a PDF of the text, or of the web page. Also as a reply to a message, photo, text file or `.docx` (text only), or as the caption of a photo or file. |
+| `/pdf` | Admins only, not a reply: a PDF of the whole last answer. |
+| `/pdf start` | Admins only: the pictures sent next become one PDF, a page each (up to 30), made with the button or `/pdf done`; `/pdf cancel` drops them. |
 | `/say [text]` | Reads the text aloud as a voice message (a bare `/say` reads the last answer). Code, links and emoji are skipped; at most `TTS_MAX_CHARS` (1500) characters. Needs a Gemini key; sent as an OGG/Opus voice message when ffmpeg is available, else as a WAV file |
 | `/voice_on` `/voice_off` | Every answer also arrives as a voice message (same as `/say`; default off). The text is sent first; if the voice fails nothing else changes |
 | `/read <url>` | Cleaned full text of a page (text proxy for blocked sites) |
@@ -407,7 +455,7 @@ failover takes over, and the key pool does not rotate keys on it because every o
 | `/web <query>`, `/testweb` | Telegram only: force a live web answer / inspect raw search output |
 | `/id` | Your own numeric id, for `ALLOWED_USERS` or the admin lists. Open to everyone, free, never counted |
 
-Free-text questions search the web by themselves when they need fresh data; `/web` always does, with Gemini, and is unchanged. Free text, voice notes, images, PDFs and every command that calls Groq, Gemini or Tavily count towards the per-user rate limit. `/start`, `/panel`, the settings commands, `/clear`, quiz answers, `/quiz_stop`, `/wiki` and `/arxiv` do not. A request made while long mode is on takes `LONG_MODE_COST` slots instead of one; exam mode and the commands above take one (`/debug` always answers at long length but is charged one slot, see the roadmap).
+Free-text questions search the web by themselves when they need fresh data; `/web` always does: Gemini answers, and Groq or the third provider take over when it fails. Free text, voice notes, images, PDFs and every command that calls Groq, Gemini or Tavily count towards the per-user rate limit. `/start`, `/panel`, the settings commands, `/clear`, quiz answers, `/quiz_stop`, `/wiki` and `/arxiv` do not. A request made while long mode is on takes `LONG_MODE_COST` slots instead of one; exam mode and the commands above take one (`/debug` always answers at long length but is charged one slot, see the roadmap).
 
 ### Admin panel
 
@@ -420,6 +468,7 @@ A small operator panel for whoever runs the bot. It is written once, in `core/ad
 | `/admin` | Overview (uptime, running platforms, headline numbers) and the command list |
 | `/admin stats` | Counters since the last restart: active chats and users per platform, AI requests, rate-limit blocks, failovers, searches, cache hits, search-planner decisions and fallbacks, errors |
 | `/admin keys` | Per provider (Groq, Gemini, Tavily): total, available, cooling (seconds left and reason), rotations and failures. Keys appear by position only |
+| `/admin selfcheck [full]` | Really tries each part once and answers with one ✅/⚠️/❌ report: both bot tokens (`getMe`, stray webhook), Supabase tables, the `repeat_rule` column and a write test, every API key and every model name (via the providers' free model lists), ffmpeg, time zone, background threads, memory, allow-list and admin ids, and the installed package versions. `full` also tests every API key and makes one real text-to-speech request (spends a little quota) |
 | `/admin keys test [groq\|gemini\|tavily\|fallback]` | One tiny real request per key: OK, rate-limited or invalid, and the cooldown state is updated to match (this spends a little quota) |
 | `/admin keys reset` | End every key cooldown |
 | `/admin users [N]` | Top N users by request count (default 10, max 25) |
@@ -433,13 +482,13 @@ A small operator panel for whoever runs the bot. It is written once, in `core/ad
 | `/admin ban <tg\|bale> <id> [minutes]`, `/admin unban <tg\|bale> <id>`, `/admin bans` | Temporary ban (default 60, max 1440 minutes): the user's messages are dropped silently right after the allow-list and before the rate limiter. `bans` lists the active ones with minutes left |
 | `/admin errors [N]` | The last N (default 10, max 20) errors and failovers: time, component, short redacted message. No user text |
 
-**What it cannot do.** Every change is process-local and lost on restart, and every reply says so. Only five settings can be changed (a whitelist): `SEARCH_PLANNER_ENABLED`, `RATE_LIMIT_MAX`, `RATE_LIMIT_WINDOW_SECONDS`, `LONG_MODE_MAX_TOKENS` and `LONG_MODE_COST`. The Gemini caps and the exempt id lists are environment-only. The panel cannot show or change keys, tokens or the allow-list, cannot read any message text, cannot message users (no broadcast) and cannot ban permanently. Counters, per-user usage, bans and the error log are in memory and bounded (5000 users, 5000 chats, 100 errors, 1000 bans). Every admin action is logged with the admin's id, the action and its arguments, never a secret, and bad arguments get a short usage line. With a single key per provider there is nothing to rotate, so key cooldowns are informational. `/admin user` reads the settings of the private chat with that user. `keys test` runs on the handler thread, so on Bale (one polling loop) it pauses other Bale updates for a few seconds.
+**What it cannot do.** Every change is process-local and lost on restart, and every reply says so. Only five settings can be changed (a whitelist): `SEARCH_PLANNER_ENABLED`, `RATE_LIMIT_MAX`, `RATE_LIMIT_WINDOW_SECONDS`, `LONG_MODE_MAX_TOKENS` and `LONG_MODE_COST`. The Gemini caps and the exempt id lists are environment-only. The panel cannot show or change keys, tokens or the allow-list, cannot read any message text, cannot message users (no broadcast) and cannot ban permanently. Counters, per-user usage, bans and the error log are in memory and bounded (5000 users, 5000 chats, 100 errors, 1000 bans). Every admin action is logged with the admin's id, the action and its arguments, never a secret, and bad arguments get a short usage line. With a single key per provider there is nothing to rotate, so key cooldowns are informational. `/admin user` reads the settings of the private chat with that user. `keys test` takes a few seconds; on Bale it runs in the text lane, so only later text messages of that chat wait for it.
 
 ## Quality Gates
 
 | Gate | Tool | Where it runs |
 | :--- | :--- | :--- |
-| 1035 offline unit tests, no network and no API keys | `unittest` (Python 3.10 to 3.12) | CI, local |
+| 2080 offline unit tests, no network and no API keys | `unittest` (Python 3.10 to 3.12) | CI, local |
 | Every module byte-compiles | `compileall` | CI |
 | Lint for likely bugs: pycodestyle, Pyflakes and bugbear rules (`E`, `F`, `W`, `B`), no auto-formatting | [Ruff](https://docs.astral.sh/ruff/) (`ruff check .`) | CI (Python 3.12), local |
 | Secret redaction in errors and logs | [`tests/test_security.py`](./tests/test_security.py) | CI |
@@ -449,8 +498,7 @@ Static type checking is not configured yet; see the roadmap.
 
 ## Trade-offs and Roadmap
 
-- [ ] **State is in memory.** Sessions, memory, quiz progress, rate-limit counters, and the admin panel's statistics, bans and runtime settings reset on restart. Next step: SQLite or Redis behind the `SessionStore` interface.
-- [ ] **Bale updates are handled sequentially.** A slow model call delays other Bale users. Next step: a per-chat worker pool.
+- [ ] **Much state is in memory.** Conversation memory, quiz progress, rate-limit counters, and the admin panel's statistics, bans and runtime settings reset on restart (each chat's model and switches are kept when Supabase is configured). Next step: keep the rest behind the `SessionStore` interface.
 - [ ] **Images and PDFs are Gemini-only**, so they have no failover. PDFs are uploaded inline (15 MB cap); the Files API would lift that.
 - [ ] **Key cooldowns are in memory and per key, not per model.** They reset on restart, and a rate limit on one Groq model (or on Whisper) also rests the key for the others. Next step: track cooldowns per `(key, model)`, and share them between instances if the bot ever scales out.
 - [ ] **Cost guards are coarse.** `/debug` always answers at long length but is charged one rate-limit slot (weighting it would change every existing `/debug` limit), the Gemini caps are environment-only (the panel changes the Groq long-mode cap), and an answer cut off at a cap carries no visible marker. Next step: charge `/debug` like long mode, expose the Gemini long cap in the panel, and mark a cut-off answer.

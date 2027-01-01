@@ -13,6 +13,7 @@ import requests
 
 import config
 from services import reminder_time
+from services.paging import fetch_all
 from utils.security import redact_secrets
 
 log = logging.getLogger(__name__)
@@ -97,7 +98,14 @@ class SupabaseStore:
                         rule if rule and reminder_time.valid_rule(rule) else None)
 
     def load(self):
-        data = self._call("GET", params={"select": "*", "order": "due_at.asc", "limit": LOAD_LIMIT}).json()
+        def page(size, offset):
+            params = {"select": "*", "order": "due_at.asc,id.asc", "limit": size, "offset": offset}
+            try:
+                return list(self._call("GET", params=params).json())
+            except (TypeError, ValueError) as e:
+                raise StoreError(f"Unexpected Supabase answer: {type(e).__name__}") from None
+
+        data = fetch_all(page, LOAD_LIMIT)
         try:
             return [self._row(item) for item in data]
         except (KeyError, TypeError, ValueError, AttributeError) as e:

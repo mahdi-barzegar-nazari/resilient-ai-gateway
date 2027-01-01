@@ -57,6 +57,44 @@ class BaleMenuCase(BaseTestCase):
         return [b for row in markup["inline_keyboard"] for b in row]
 
 
+class CommandListTests(BaleMenuCase):
+    """The "/" command list of Bale: the same as Telegram's, set by the bot itself."""
+
+    def test_the_list_is_sent_with_the_model_commands_first(self):
+        self.app._register_command_menu()
+        [payload] = self.of("setMyCommands")
+        self.assertEqual([(c["command"], c["description"]) for c in payload["commands"]], list(messages.BOT_COMMANDS))
+        self.assertEqual([c["command"] for c in payload["commands"][:3]], ["gemini", "fast", "smart"])
+
+    def test_a_refusal_is_logged_and_nothing_else(self):
+        self.accept = False
+        with self.assertLogs(bh.log, "WARNING"):
+            self.app._register_command_menu()
+
+    def test_the_list_is_set_before_polling_starts(self):
+        class StopLoop(BaseException):
+            pass
+
+        order = []
+
+        def poll():
+            order.append("poll")
+            raise StopLoop
+
+        with mock.patch("requests.get"), mock.patch.object(self.app, "_register_command_menu", lambda: order.append("menu")), \
+                mock.patch.object(self.app, "poll_once", poll), self.assertRaises(StopLoop):
+            self.app.run()
+        self.assertEqual(order, ["menu", "poll"])
+
+    def test_no_listed_command_goes_to_the_model(self):
+        with mock.patch.object(self.app, "answer") as answer:
+            for name, _ in messages.BOT_COMMANDS:
+                self.sent.clear()
+                self.app.handle_message(msg(f"/{name}"))
+                self.assertTrue(self.sent, name)
+        answer.assert_not_called()
+
+
 class PagesTests(BaleMenuCase):
     def test_start_menu_and_panel_send_the_main_page_with_five_buttons(self):
         for command in ("/start", "/menu", "/panel"):
@@ -66,7 +104,8 @@ class PagesTests(BaleMenuCase):
             self.assertNotIn("<", self.texts()[0])  # Bale shows plain text: no HTML tags
             self.assertNotIn("`", self.texts()[0])
             self.assertEqual(
-                [b["callback_data"] for b in self.buttons(self.sent[0][2])], ["m:model", "m:set", "m:tools", "m:rem", "m:help"]
+                [b["callback_data"] for b in self.buttons(self.sent[0][2])],
+                ["m:model", "m:set", "m:tools", "m:rem", "m:notes", "m:exp", "m:help"],
             )
 
     def test_markup_is_json_with_short_callback_data(self):
@@ -125,7 +164,7 @@ class CallbackTests(BaleMenuCase):
         self.app.handle_callback(cb("m:main"))
         self.assertEqual(
             [b["callback_data"] for b in self.buttons(self.of("editMessageText")[1]["reply_markup"])],
-            ["m:model", "m:set", "m:tools", "m:rem", "m:help"],
+            ["m:model", "m:set", "m:tools", "m:rem", "m:notes", "m:exp", "m:help"],
         )
 
     def test_clear_and_unknown_buttons(self):
@@ -183,11 +222,17 @@ class ToolFlowTests(BaleMenuCase):
                 self.session().set_pending(tool)
                 with mock.patch.object(bh, "run_tool", return_value="X") as run_tool, \
                         mock.patch.object(bh.reminders, "run_command", return_value="X") as remind, \
+                        mock.patch.object(bh.notes, "run_command", return_value="X") as note, \
+                        mock.patch.object(bh.review, "run_command", return_value="X") as rev, \
+                        mock.patch.object(bh.today, "run_command", return_value="X") as tod, \
+                        mock.patch.object(bh.expenses, "run_command", return_value="X") as exp, \
+                        mock.patch.object(bh.bridge.service, "relay", return_value=None) as relay, \
                         mock.patch.object(bh.tts_service, "make_voice", side_effect=bh.ToolError("no voice")) as voice, \
                         mock.patch.object(self.app, "answer") as answer:
                     self.app.handle_message(msg("input"))
                 answer.assert_not_called()
-                self.assertTrue(run_tool.called or remind.called or voice.called)
+                handlers = (run_tool, remind, note, rev, tod, exp, relay, voice)
+                self.assertTrue(any(h.called for h in handlers))
 
     def test_the_web_button_does_not_exist_on_bale(self):
         self.app.handle_callback(cb("t:web"))

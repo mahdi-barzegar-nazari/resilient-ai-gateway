@@ -24,20 +24,30 @@ import logging
 from datetime import datetime
 
 import config
-from core import stats
+from core import reply_context, stats
 from core.prompts import (
     BASE_SYSTEM_PROMPT, EXAM_SYSTEM_PROMPT, LONG_SYSTEM_PROMPT,
-    FAILOVER_NOTE_TO_FALLBACK, FAILOVER_NOTE_TO_GEMINI, FAILOVER_NOTE_TO_GROQ,
+    FAILOVER_NOTE_TO_FALLBACK, FAILOVER_NOTE_TO_GEMINI, FAILOVER_NOTE_TO_GROQ, WEB_DATA_HEADER,
 )
-from services import clients, truncation
+from services import clients, freshness, reminder_time, truncation
 from services.media_service import PDF_MIME
-from services.search_planner import plan_search
-from services.web_service import fetch_web_context
+from services.search_planner import plan_search, plan_web_query
+from services.web_service import current_year, fetch_web_context, format_sources
 from utils.security import short_err
 
 from google.genai import types
 
 log = logging.getLogger(__name__)
+
+
+NO_WEB_DATA_NOTE = "⚠️ جستجوی وب نتیجه‌ای نداد؛ این پاسخ از دانش خود مدل است و ممکن است قدیمی باشد."
+
+
+def _fresh_search(question, planned):
+    """The query to send and the extra search arguments: the date limit is decided by ``services.freshness``, not by a model."""
+    query = freshness.drop_stale_years(planned, question, current_year())
+    options = freshness.options_for(question, query, getattr(planned, "site", ""))
+    return query, ({"options": options} if any(options) else {})
 
 
 def with_web_context(user_text, is_exam=False, use_web=True, history=None, sources=None):
@@ -55,7 +65,8 @@ def with_web_context(user_text, is_exam=False, use_web=True, history=None, sourc
         if not plan.search:
             return user_text
         found = []
-        web_info = fetch_web_context(plan.query, sources=found, cached=True, clean=False)
+        query, extra = _fresh_search(user_text, plan.query)
+        web_info = fetch_web_context(query, sources=found, cached=True, clean=False, **extra)
     except Exception as e:
         log.warning("Web enrichment skipped: %s", short_err(e))
         return user_text
@@ -63,7 +74,7 @@ def with_web_context(user_text, is_exam=False, use_web=True, history=None, sourc
         return user_text
     if sources is not None:
         sources.extend(found)
-    return f"{user_text}\n\n[داده‌های زنده وب]:\n{web_info}"
+    return f"{user_text}\n\n{WEB_DATA_HEADER}:\n{web_info}"
 
 
 def gemini_max_tokens(is_exam=False, is_long=False, media=False):
@@ -204,8 +215,14 @@ def _mark(served_by, label):
         served_by.append(label)
 
 
+def current_time_line():
+    """The clock line of the system prompt, in ``REMINDER_TZ``: the server (Render) runs on UTC, which is 3:30 off for Tehran."""
+    now = datetime.now(reminder_time.get_tz())
+    return f"زمان فعلی ({config.REMINDER_TZ}): {now.strftime('%Y-%m-%d %H:%M')}"
+
+
 def process_ai_query(user_text, model_name=None, use_memory=False, history_list=None,
-                     is_exam=False, is_long=False, image=None, use_web=True, task_prompt=None, web_sources=None, served_by=None):
+                     is_exam=False, is_long=False, image=None, use_web=True, task_prompt=None, web_sources=None, served_by=None, quoted=None):
     """Answer a prompt. Returns ``(answer, note)``.
 
     ``note`` is non-empty only when a failover happened (and never in exam mode).
@@ -218,10 +235,11 @@ def process_ai_query(user_text, model_name=None, use_memory=False, history_list=
     - served_by: an optional list that receives one short label (``Gemini`` or the Groq model name) of the model that wrote the
       answer, after a failover the model that took over. The label is a fixed string: showing it costs no tokens.
     - task_prompt: extra system instructions of a tool (/debug, /quiz ...).
+    - quoted: the message the user replied to. It is wrapped around the question; the search planner sees it as the latest
+      earlier message, so "and what does it cost now?" gets a complete query, but it never starts a search by itself.
     - image: image or PDF as ``{"data": bytes, "mime": str}``; always handled by Gemini.
     """
     model_name = model_name or config.MODEL_FAST
-    current_time = datetime.now().strftime("%Y-%m-%d %H:%M")
     sys_prompt = BASE_SYSTEM_PROMPT
     if is_exam:
         sys_prompt += f"\n\n{EXAM_SYSTEM_PROMPT}"
@@ -229,7 +247,7 @@ def process_ai_query(user_text, model_name=None, use_memory=False, history_list=
         sys_prompt += f"\n{LONG_SYSTEM_PROMPT}"
     if task_prompt:
         sys_prompt += f"\n{task_prompt}"
-    sys_prompt += f"\nزمان فعلی سرور: {current_time}"
+    sys_prompt += f"\n{current_time_line()}"
 
     history = list(history_list) if (use_memory and history_list and not is_exam) else []
 
@@ -240,7 +258,8 @@ def process_ai_query(user_text, model_name=None, use_memory=False, history_list=
     if image is not None:
         if not clients.gemini_client:
             return "تحلیل تصویر به GEMINI_API_KEY نیاز دارد.", ""
-        text = call_gemini(user_text, sys_prompt, history, is_exam, is_long, image=image)
+        prompt = reply_context.quoted_prompt(quoted, user_text) if quoted else user_text
+        text = call_gemini(prompt, sys_prompt, history, is_exam, is_long, image=image)
         _mark(served_by, GEMINI_LABEL)
         return text, ""
 
@@ -248,7 +267,10 @@ def process_ai_query(user_text, model_name=None, use_memory=False, history_list=
     gemini_first = bool(clients.gemini_client) and (model_name == config.MODEL_GEMINI or not clients.groq_client)
 
     # One search at most, made before the first provider is called and reused if the request fails over.
-    enriched = with_web_context(user_text, is_exam, use_web, history=history, sources=web_sources)
+    search_history = history + [{"role": "user", "content": quoted}] if quoted else history
+    enriched = with_web_context(user_text, is_exam, use_web, history=search_history, sources=web_sources)
+    if quoted:
+        enriched = reply_context.quoted_prompt(quoted, enriched)
 
     gemini = _Provider("gemini", "Gemini", GEMINI_LABEL, FAILOVER_NOTE_TO_GEMINI, clients.gemini_client,
                        lambda: call_gemini(enriched, sys_prompt, history, is_exam, is_long))
@@ -277,7 +299,16 @@ def process_ai_query(user_text, model_name=None, use_memory=False, history_list=
 
 
 def quick_web_answer(query):
-    """/web: always fetch live context and answer with Gemini (the web-grounded engine)."""
-    web_data = fetch_web_context(query)
-    prompt = f"پرسش کاربر: {query}\n\n[داده‌های زنده وب]:\n{web_data}" if web_data else query
-    return call_gemini(prompt, BASE_SYSTEM_PROMPT, [])
+    """/web: always a live search, under the date rules of ``services.freshness``. Gemini answers; when it fails, the same
+    prompt goes down the usual failover chain. The sources, their dates and the searched words are listed below the answer."""
+    search_query, extra = _fresh_search(query, plan_web_query(query))
+    found = []
+    web_data = fetch_web_context(search_query, sources=found, clean=False, **extra)
+    prompt = f"پرسش کاربر: {query}\n\n{WEB_DATA_HEADER}:\n{web_data}" if web_data else query
+    text, note = process_ai_query(prompt, model_name=config.MODEL_GEMINI, use_web=False)   # the web data is already in the prompt
+    if not web_data:
+        return f"{text}{note}\n\n{NO_WEB_DATA_NOTE}"
+    listed = format_sources(found)
+    if listed:
+        listed += f"\nعبارت جستجو: {search_query}"
+    return text + listed + note

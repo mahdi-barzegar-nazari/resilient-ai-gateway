@@ -94,7 +94,8 @@ class NavigationTests(TelegramTestCase):
     def test_the_back_button_returns_to_the_main_page(self):
         self.app.on_menu_callback(tg_call("m:main"))
         markup = self.rec.of("edit_message_text")[0][2]["reply_markup"]
-        self.assertEqual([b.callback_data for b in self.buttons(markup)], ["m:model", "m:set", "m:tools", "m:rem", "m:help"])
+        self.assertEqual([b.callback_data for b in self.buttons(markup)],
+                         ["m:model", "m:set", "m:tools", "m:rem", "m:notes", "m:exp", "m:help"])
 
     def test_model_button_redraws_the_model_page(self):
         self.app.on_panel_callback(tg_call("cmd:smart"))
@@ -160,6 +161,10 @@ class ToolButtonTests(TelegramTestCase):
         expected = {
             "web": (th, "quick_web_answer"), "say": (th.tts_service, "make_voice"),
             "remind": (th.reminders, "run_command"), "remind_del": (th.reminders, "run_command"),
+            "note": (th.notes, "run_command"), "notes_find": (th.notes, "run_command"), "note_del": (th.notes, "run_command"),
+            "review_daily": (th.review, "run_command"), "today_daily": (th.today, "run_command"),
+            "send": (th.bridge.service, "relay"), "spent": (th.expenses, "run_command"),
+            "spent_del": (th.expenses, "run_command"), "report_for": (th.expenses, "run_command"),
         }
         for tool in menu.PROMPTS:
             with self.subTest(tool=tool):
@@ -254,7 +259,7 @@ class CommandMenuTests(TelegramTestCase):
             self.app._register_command_menu()
         sent = [(c.command, c.description) for c in publish.call_args.args[0]]
         self.assertEqual(sent, list(messages.BOT_COMMANDS))
-        self.assertLessEqual(len(sent), 10)
+        self.assertEqual([name for name, _ in sent[:3]], ["gemini", "fast", "smart"])
 
     def test_every_published_command_exists_and_follows_telegram_rules(self):
         registered = {c for h in self.app.bot.message_handlers for c in (h["filters"].get("commands") or [])}

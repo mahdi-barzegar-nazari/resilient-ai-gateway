@@ -4,6 +4,10 @@ The waiting reminders are kept in memory (loaded from the store at start) so the
 nothing is due. Every change is written through to the store first; with Supabase a reminder therefore survives a restart, and
 one that fell due while the bot was down is delivered at the next start (marked as late). A reminder is deleted from the store
 only after it was sent: a crash between the two can send it twice, never lose it.
+
+A failed send is retried with growing pauses (up to ``RETRY_MAX_SECONDS``). Only a chat that refuses for good (see
+:func:`is_permanent`) costs a reminder after ``MAX_SEND_ATTEMPTS``. For any other failure (no network, Bale or Telegram down)
+a repeating reminder is never deleted, and a one-off one is kept for ``REMINDER_RETRY_HOURS``.
 """
 import logging
 import threading
@@ -20,8 +24,19 @@ from utils.security import redact_secrets
 log = logging.getLogger(__name__)
 
 LATE_SECONDS = 120        # a reminder delivered later than this gets a "late" note
-MAX_SEND_ATTEMPTS = 5     # then it is dropped (a blocked chat must not be retried forever)
+MAX_SEND_ATTEMPTS = 5     # a chat that refuses for good is dropped after this many tries (never retried forever)
+RETRY_MAX_SECONDS = 900   # the longest pause between two tries
+# What a 400 answer says when the chat is gone or the message can never be delivered. A 403 is always permanent.
+PERMANENT_PHRASES = ("chat not found", "user is deactivated", "bot was kicked", "bot was blocked", "message is too long")
 STORE_DOWN_TEXT = "ذخیره‌سازی یادآور الان در دسترس نیست؛ کمی بعد دوباره امتحان کنید."
+
+
+def is_permanent(error):
+    """True when sending again cannot help: the chat blocked or removed the bot, or the message itself is refused."""
+    code = getattr(error, "error_code", None) or getattr(getattr(error, "response", None), "status_code", None)
+    if code == 403:
+        return True
+    return code == 400 and any(phrase in str(error).lower() for phrase in PERMANENT_PHRASES)
 
 
 class ReminderService:
@@ -31,7 +46,7 @@ class ReminderService:
         self._lock = threading.RLock()
         self._pending = {}      # id -> Reminder
         self._sent = set()      # ids delivered whose store delete is still to be retried
-        self._attempts = {}     # id -> failed sends
+        self._attempts = {}     # id -> (failed sends, time of the first one, do not try before)
         self._unsynced = {}     # id -> next due of a repeating reminder whose store update is still to be retried
         self._senders = {}      # platform -> callable(chat_id, text) -> None (raises on failure)
         self._loaded = False
@@ -147,6 +162,7 @@ class ReminderService:
                 raise ToolError(STORE_DOWN_TEXT) from None
             del self._pending[reminder_id]
             self._unsynced.pop(reminder_id, None)
+            self._attempts.pop(reminder_id, None)
             return True
 
     def remove_all(self, platform, chat_id):
@@ -163,7 +179,12 @@ class ReminderService:
             return 0
         with self._lock:
             now = self.now()
-            due = sorted((r for r in self._pending.values() if r.due <= now and r.id not in self._sent), key=lambda r: r.due)
+            stamp = self.clock()
+            due = sorted(
+                (r for r in self._pending.values()
+                 if r.due <= now and r.id not in self._sent and self._attempts.get(r.id, (0, 0, 0))[2] <= stamp),
+                key=lambda r: r.due,
+            )
             retry_delete = [rid for rid in self._sent if rid in self._pending]
         for rid in retry_delete:
             self._forget(rid)
@@ -193,7 +214,8 @@ class ReminderService:
         late = (now - row.due).total_seconds()
         text = f"⏰ یادآوری: {row.text}"
         if late > LATE_SECONDS:
-            text += f"\n(با {reminder_time.format_delta(late)} تأخیر؛ ربات در آن زمان در دسترس نبود)"
+            why = "ارسال در زمان خودش ممکن نشد" if row.id in self._attempts else "ربات در آن زمان در دسترس نبود"
+            text += f"\n(با {reminder_time.format_delta(late)} تأخیر؛ {why})"
         repeat = row.repeat if row.repeat and reminder_time.valid_rule(row.repeat) else None  # a bad rule makes it a one-off
         if repeat:
             text += f"\n🔁 {reminder_time.describe_repeat(repeat)}\nتوقف:\n`/remind_del {reminder_time.digits_fa(row.id)}`"
@@ -202,12 +224,7 @@ class ReminderService:
                 raise RuntimeError(f"no sender for platform {row.platform}")
             send(row.chat_id, text)
         except Exception as e:
-            with self._lock:
-                self._attempts[row.id] = self._attempts.get(row.id, 0) + 1
-                give_up = self._attempts[row.id] >= MAX_SEND_ATTEMPTS
-            log.warning("Reminder %s not delivered (%d/%d): %s", row.id, self._attempts[row.id], MAX_SEND_ATTEMPTS, redact_secrets(e))
-            if give_up:
-                self._forget(row.id, sent=False)
+            self._failed(row, repeat, e)
             return False
         if repeat:
             self._reschedule(row, now)
@@ -216,6 +233,26 @@ class ReminderService:
             self._sent.add(row.id)
         self._forget(row.id)
         return True
+
+    def _failed(self, row, repeat, error):
+        """Plan the next try of a reminder that could not be sent, or give it up."""
+        stamp = self.clock()
+        permanent = is_permanent(error)
+        with self._lock:
+            if row.id not in self._pending:   # deleted while it was being sent
+                return
+            count, first, _ = self._attempts.get(row.id, (0, stamp, 0))
+            count += 1
+            pause = min(config.REMINDER_CHECK_SECONDS * 2 ** min(count - 1, 20), RETRY_MAX_SECONDS)
+            self._attempts[row.id] = (count, first, stamp + pause)
+        if permanent:
+            give_up = count >= MAX_SEND_ATTEMPTS
+        else:
+            give_up = not repeat and stamp - first >= config.REMINDER_RETRY_HOURS * 3600
+        log.warning("Reminder %s not delivered (try %d, %s%s): %s", row.id, count, "refused" if permanent else "will retry",
+                    ", given up" if give_up else "", redact_secrets(error))
+        if give_up:
+            self._forget(row.id, sent=False)
 
     def _reschedule(self, row, now):
         """A repeating reminder was delivered: move it to its next occurrence after now (missed ones are skipped, not replayed)."""

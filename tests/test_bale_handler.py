@@ -1,6 +1,8 @@
 import json
 from unittest import mock
 
+import requests
+
 import config
 from bot import bale_handler as bh
 from bot import messages
@@ -320,6 +322,43 @@ class TransportTests(BaseTestCase):
                 self.app.download("FID")
 
 
+class SendRetryTests(BaseTestCase):
+    def setUp(self):
+        super().setUp()
+        self.app = bh.BaleApp("TEST-BALE-TOKEN")
+
+    def send(self, *answers, text="جواب"):
+        with mock.patch("requests.post", side_effect=list(answers)) as post:
+            result = self.app.send(1, text)
+        return result, [c.kwargs["json"]["text"] for c in post.call_args_list]
+
+    def refused(self, status, description="no"):
+        return FakeResponse({"ok": False, "error_code": status, "description": description}, status=status)
+
+    def test_a_busy_or_unreachable_bale_is_tried_again(self):
+        for first in (self.refused(429), self.refused(502), requests.ConnectionError("down")):
+            result, sent = self.send(first, FakeResponse({"ok": True}))
+            self.assertTrue(result)
+            self.assertEqual(sent, ["جواب", "جواب"])
+
+    def test_a_lost_answer_is_logged_and_the_person_is_told(self):
+        with self.assertLogs(bh.log, "ERROR") as logs:
+            result, sent = self.send(self.refused(400, "too odd"), FakeResponse({"ok": True}))
+        self.assertFalse(result)
+        self.assertEqual(sent, ["جواب", messages.SEND_FAILED])    # a refused request is not repeated
+        self.assertIn("too odd", logs.output[0])
+
+    def test_the_tries_are_bounded(self):
+        result, sent = self.send(*[self.refused(500)] * bh.SEND_ATTEMPTS, FakeResponse({"ok": True}))
+        self.assertFalse(result)
+        self.assertEqual(sent, ["جواب"] * bh.SEND_ATTEMPTS + [messages.SEND_FAILED])
+
+    def test_a_read_timeout_is_not_repeated(self):
+        result, sent = self.send(requests.ReadTimeout("slow"), FakeResponse({"ok": True}))
+        self.assertFalse(result)
+        self.assertEqual(sent, ["جواب", messages.SEND_FAILED])
+
+
 class PollingTests(BaseTestCase):
     def setUp(self):
         super().setUp()
@@ -351,10 +390,36 @@ class PollingTests(BaseTestCase):
         self.assertEqual(calls, ["m1", "m2"])
         self.assertEqual(self.app.offset, 3)  # the poisoned update is skipped, not retried forever
 
-    def test_non_200_response_is_ignored(self):
-        with mock.patch("requests.get", return_value=FakeResponse({}, status=502)), mock.patch.object(self.app, "handle_message") as handle:
-            self.app.poll_once()
+    def test_an_error_answer_is_raised_with_its_status_and_handles_nothing(self):
+        answer = FakeResponse({"ok": False, "description": "Unauthorized"}, status=401)
+        with mock.patch("requests.get", return_value=answer), mock.patch.object(self.app, "handle_message") as handle:
+            with self.assertRaises(bh.BaleApiError) as raised:
+                self.app.poll_once()
+        self.assertEqual(raised.exception.error_code, 401)
         handle.assert_not_called()
+        self.assertEqual(self.app.offset, 0)
+
+    def test_repeated_failures_back_off_and_are_logged_once_per_kind(self):
+        class StopLoop(BaseException):
+            pass
+
+        sleeps = []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) == 7:
+                raise StopLoop
+
+        errors = [bh.BaleApiError(502)] * 5 + [bh.BaleApiError(401)] * 2
+        with mock.patch("requests.get"), mock.patch.object(self.app, "_register_command_menu"), \
+                mock.patch.object(self.app, "poll_once", side_effect=errors), \
+                mock.patch("time.sleep", sleep), self.assertLogs(bh.log, "WARNING") as logs:
+            with self.assertRaises(StopLoop):
+                self.app.run()
+        self.assertEqual(sleeps, [2, 4, 8, 16, 30, 30, 30])
+        self.assertEqual(len(logs.output), 2)
+        self.assertIn("502", logs.output[0])
+        self.assertIn("401", logs.output[1])
 
     def test_run_survives_network_errors_and_keeps_polling(self):
         class StopLoop(BaseException):
@@ -367,7 +432,7 @@ class PollingTests(BaseTestCase):
             if len(sleeps) == 2:
                 raise StopLoop
 
-        with mock.patch("requests.get"), \
+        with mock.patch("requests.get"), mock.patch.object(self.app, "_register_command_menu"), \
                 mock.patch.object(self.app, "poll_once", side_effect=[RuntimeError("net down"), None]) as poll, \
                 mock.patch("time.sleep", sleep):
             with self.assertRaises(StopLoop):

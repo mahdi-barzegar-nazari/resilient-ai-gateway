@@ -24,6 +24,12 @@ def at(*args):
     return dt.datetime(*args, tzinfo=TEHRAN)
 
 
+class Refused(RuntimeError):
+    def __init__(self, error_code, description):
+        super().__init__(description)
+        self.error_code = error_code
+
+
 class JalaliTests(unittest.TestCase):
     def test_known_dates(self):
         cases = {
@@ -270,15 +276,60 @@ class ServiceTests(ServiceTestCase):
         self.assertEqual(fresh.tick(), 1)
         self.assertIn("تأخیر", self.sent[0][1])
 
-    def test_a_failed_send_is_retried_then_dropped(self):
-        self.add(1)
-        self.svc.register_sender("tg", mock.Mock(side_effect=RuntimeError("blocked")))
-        self.clock.advance(120)
-        for attempt in range(reminders.MAX_SEND_ATTEMPTS):
-            self.assertEqual(len(self.svc.list("tg", 1)), 1, attempt)
+    def fail_with(self, error):
+        send = mock.Mock(side_effect=error)
+        self.svc.register_sender("tg", send)
+        return send
+
+    def run_for(self, seconds, step=20):
+        for _ in range(int(seconds // step)):
+            self.clock.advance(step)
             self.svc.tick()
+
+    def test_a_chat_that_refuses_for_good_is_dropped_after_a_few_tries(self):
+        self.add(1)
+        send = self.fail_with(Refused(403, "Forbidden: bot was blocked by the user"))
+        self.run_for(3600)
+        self.assertEqual(send.call_count, reminders.MAX_SEND_ATTEMPTS)
         self.assertEqual(self.svc.list("tg", 1), [])
         self.assertEqual(self.store.load(), [])
+
+    def test_a_short_outage_does_not_lose_a_reminder(self):
+        self.add(1)
+        self.fail_with(ConnectionError("down"))
+        self.run_for(3 * 3600)
+        self.assertEqual(len(self.svc.list("tg", 1)), 1)
+        self.svc.register_sender("tg", lambda chat, text: self.sent.append((chat, text)))
+        self.run_for(reminders.RETRY_MAX_SECONDS)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("ارسال در زمان خودش ممکن نشد", self.sent[0][1])
+        self.assertEqual(self.store.load(), [])
+
+    def test_the_pause_between_tries_grows_and_is_bounded(self):
+        self.add(1)
+        send = self.fail_with(ConnectionError("down"))
+        self.run_for(3600)
+        self.assertLess(send.call_count, 12)   # not one try every 20 seconds (180 of them)
+        before = send.call_count
+        self.run_for(3600)
+        self.assertGreaterEqual(send.call_count - before, 3)
+
+    def test_a_one_off_reminder_is_given_up_after_the_retry_hours(self):
+        self.add(1)
+        self.fail_with(ConnectionError("down"))
+        with mock.patch.object(config, "REMINDER_RETRY_HOURS", 2):
+            self.run_for(3600)
+            self.assertEqual(len(self.svc.list("tg", 1)), 1)
+            self.run_for(2 * 3600)
+        self.assertEqual(self.store.load(), [])
+
+    def test_what_counts_as_permanent(self):
+        self.assertTrue(reminders.is_permanent(Refused(403, "Forbidden")))
+        self.assertTrue(reminders.is_permanent(Refused(400, "Bad Request: chat not found")))
+        self.assertFalse(reminders.is_permanent(Refused(400, "Bad Request: something odd")))
+        self.assertFalse(reminders.is_permanent(Refused(429, "Too Many Requests")))
+        self.assertFalse(reminders.is_permanent(Refused(502, "Bad Gateway")))
+        self.assertFalse(reminders.is_permanent(RuntimeError("blocked")))
 
     def test_a_missing_sender_counts_as_a_failed_send(self):
         self.svc.add("bale", 5, NOW + dt.timedelta(minutes=1), "x")
@@ -683,12 +734,27 @@ class RepeatServiceTests(ServiceTestCase):
 
     def test_a_chat_that_refuses_the_message_loses_the_repeating_reminder(self):
         self.add_daily()
-        self.svc.register_sender("tg", mock.Mock(side_effect=RuntimeError("blocked")))
+        self.svc.register_sender("tg", mock.Mock(side_effect=Refused(403, "blocked")))
         self.clock.advance(17 * 3600)
         for _ in range(reminders.MAX_SEND_ATTEMPTS):
             self.svc.tick()
+            self.clock.advance(reminders.RETRY_MAX_SECONDS)
         self.assertEqual(self.svc.list("tg", 1), [])
         self.assertEqual(self.store.load(), [])
+
+    def test_an_outage_never_deletes_a_repeating_reminder(self):
+        self.add_daily()
+        send = mock.Mock(side_effect=ConnectionError("down"))
+        self.svc.register_sender("tg", send)
+        for _ in range(10 * 24):               # ten days without the messenger
+            self.clock.advance(3600)
+            self.svc.tick()
+        self.assertEqual(len(self.svc.list("tg", 1)), 1)
+        send.side_effect = None
+        self.clock.advance(reminders.RETRY_MAX_SECONDS)
+        self.assertEqual(self.svc.tick(), 1)   # once, not ten times
+        self.assertEqual(self.svc.tick(), 0)
+        self.assertGreater(self.svc.list("tg", 1)[0].due, self.svc.now())
 
     def test_a_broken_rule_never_loops(self):
         with self.assertRaises(ToolError):

@@ -6,12 +6,14 @@ import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from collections import OrderedDict, namedtuple
+from datetime import datetime, timedelta, timezone
 
 import requests
 
 import config
 from core import stats
 from core.errors import ToolError
+from services import freshness, reminder_time
 from services.key_pool import RATE_LIMITED, Failure, KeyPool, classify_status, retry_after_seconds
 from utils.formatters import truncate_text
 from utils.security import short_err
@@ -68,12 +70,22 @@ MIN_SEARCHABLE_CHARS = 4     # a message shorter than this never searches
 MAX_QUERY_CHARS = 300        # Tavily rejects longer queries
 MAX_SOURCE_URL_CHARS = 500   # a longer link is a tracking monster, not a source worth showing
 SOURCES_LABEL = "منابع:"
+TAVILY_MAX_RESULTS = 5       # enough to compare dates and versions
+UNFILTERED_NOTE = "⚠️ در بازه‌ی زمانی اخیر چیزی پیدا نشد؛ این جستجو بدون فیلتر تاریخ انجام شد."
+UNKNOWN_DATE = "نامعلوم"
 
 
 def _is_greeting(clean):
     """A greeting ("سلام!" and "hello 👋" count too) or a message with no letter or digit at all."""
     bare = re.sub(r'[^\w\s]|_', '', clean).strip()
     return not bare or clean in GREETINGS or bare in GREETINGS
+
+
+def _has_phrase(clean, phrase):
+    """``phrase`` in ``clean``; a Latin phrase must not start inside a longer word ("research" is not "search")."""
+    if not phrase.isascii():
+        return phrase in clean
+    return re.search(r"(?<![a-z0-9])" + re.escape(phrase), clean) is not None
 
 
 def obvious_search_decision(text):
@@ -84,7 +96,7 @@ def obvious_search_decision(text):
     ``None``   anything else: the planner (or, failing that, the keyword heuristic) decides.
     """
     clean = (text or "").strip().lower()
-    if any(phrase in clean for phrase in EXPLICIT_SEARCH_PHRASES):
+    if any(_has_phrase(clean, phrase) for phrase in EXPLICIT_SEARCH_PHRASES):
         return True
     if len(clean) < MIN_SEARCHABLE_CHARS or _is_greeting(clean):
         return False
@@ -190,13 +202,24 @@ class TTLCache:
 search_cache = TTLCache()
 
 
-def _cache_key(search_term):
-    return " ".join(search_term.lower().split())
+def _cache_key(search_term, options=None):
+    term = " ".join(search_term.lower().split())
+    return f"{term}|{'|'.join(options)}" if options and any(options) else term
 
 
 # ---------------------------------------------------------------- web search
 # ``context`` is the snippet text for the prompt, ``sources`` the (de-duplicated, at most SEARCH_MAX_SOURCES) result links.
 WebResult = namedtuple("WebResult", "context sources")
+
+
+class Source(str):
+    """A result link that also knows how old its page is. Anything that treats it as the URL string still can."""
+
+    def __new__(cls, url, published=None, unfiltered=False):
+        link = super().__new__(cls, url)
+        link.published = published     # a ``date``, or None when the search gave none
+        link.unfiltered = unfiltered   # a date limit was wanted, but the results come from a search without it
+        return link
 
 
 def _source_links(urls):
@@ -205,73 +228,140 @@ def _source_links(urls):
     for url in urls:
         if not isinstance(url, str):
             continue
-        url = url.strip()
+        link = url.strip()
         try:
-            parsed = urllib.parse.urlparse(url)
+            parsed = urllib.parse.urlparse(link)
         except ValueError:
             continue
-        if parsed.scheme in ("http", "https") and parsed.netloc and len(url) <= MAX_SOURCE_URL_CHARS and url not in kept:
-            kept.append(url)
+        if parsed.scheme in ("http", "https") and parsed.netloc and len(link) <= MAX_SOURCE_URL_CHARS and link not in kept:
+            kept.append(Source(link, url.published, url.unfiltered) if isinstance(url, Source) else link)
     return tuple(kept[:config.SEARCH_MAX_SOURCES])
 
 
-def _search(search_term):
-    """Search for an already cleaned term: Tavily first, Google News RSS as a keyless fallback."""
-    snippets, links = [], []
+def _host(url):
+    try:
+        host = urllib.parse.urlparse(url or "").netloc.lower()
+    except (ValueError, AttributeError):
+        return ""
+    return host[4:] if host.startswith("www.") else host
 
+
+def _on_site(url, site):
+    host = _host(url)
+    return bool(site) and (host == site or host.endswith("." + site))
+
+
+def _tavily_data(search_term, options):
+    """``(data, unfiltered)`` of the first Tavily request that found something, or ``None``.
+
+    A filtered search that finds nothing is asked once more without filters. A refused one (400) loses the preferred site
+    first and only then the date limit. Other failures (keys, quota, server) are not repeated: the key rotation has already
+    tried what it could.
+    """
+    plain = {"query": search_term, "search_depth": "basic", "max_results": TAVILY_MAX_RESULTS, "include_published_date": True}
+    dated = {name: value for name, value in (("time_range", options.time_range), ("topic", options.topic)) if value}
+    prefer = {"include_domains": [options.site], "include_domains_mode": "prefer"} if options.site else {}
+    payload = {**plain, **dated, **prefer}
+    while payload is not None:
+        res = _tavily_post("https://api.tavily.com/search", payload, timeout=7)
+        fallback = plain if payload != plain else None
+        if res.status_code == 200:
+            data = res.json()
+            if data.get("results") or data.get("answer"):
+                return data, any(name not in payload for name in dated)
+        elif res.status_code != 400:
+            return None
+        elif dated and "include_domains" in payload:
+            fallback = {**plain, **dated}
+        payload = fallback
+    return None
+
+
+def _tavily_search(search_term, options):
+    found = _tavily_data(search_term, options)
+    if found is None:
+        return None
+    data, unfiltered = found
+    snippets, links = [], []
+    if data.get("answer"):
+        snippets.append(f"• پاسخ سریع: {data['answer']}")
+    # the official site of the subject first, otherwise Tavily's own order
+    for r in sorted(data.get("results", []), key=lambda item: not _on_site(item.get("url"), options.site)):
+        url, published = r.get("url"), freshness.parse_date(r.get("published_date"))
+        about = ""
+        if "published_date" in r:   # the date is shown to the model even when unknown: it must know which pages are undated
+            about = f" [{_host(url)}، تاریخ: {published.isoformat() if published else UNKNOWN_DATE}]"
+        snippets.append(f"• {r.get('title', '')}{about}: {r.get('content', '')}")
+        links.append(Source(url, published, unfiltered) if isinstance(url, str) else url)
+    return _result(snippets, links, unfiltered)
+
+
+def _rss_search(search_term, options):
+    """Google News RSS, the keyless fallback. It has no date filter, so the wanted range is applied here."""
+    edition = "hl=fa&gl=IR&ceid=IR:fa" if freshness.has_persian(search_term) else "hl=en-US&gl=US&ceid=US:en"
+    rss_url = f"https://news.google.com/rss/search?q={urllib.parse.quote(search_term)}&{edition}"
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0 Safari/537.36"}
+    resp = requests.get(rss_url, headers=headers, timeout=5)
+    if resp.status_code != 200:
+        return WebResult("", ())
+    items = []
+    for item in ET.fromstring(resp.content).findall('./channel/item'):
+        title = item.findtext('title') or ""
+        items.append((title, item.findtext('link'), freshness.parse_date(item.findtext('pubDate'))))
+    unfiltered = False
+    if options.time_range:
+        oldest = datetime.now(timezone.utc).date() - timedelta(days=freshness.RANGE_DAYS[options.time_range])
+        recent = sorted((i for i in items if i[2] and i[2] >= oldest), key=lambda i: i[2], reverse=True)
+        items, unfiltered = (recent, False) if recent else (items, True)
+    snippets, links = [], []
+    for title, link, published in items[:3]:
+        when = f" ({published.isoformat()})" if published else ""
+        snippets.append(f"• خبر{when}: {title}")
+        links.append(Source(link, published, unfiltered) if link else None)
+    return _result(snippets, links, unfiltered)
+
+
+def _result(snippets, links, unfiltered):
+    if unfiltered and snippets:
+        snippets = [f"({UNFILTERED_NOTE})", *snippets]
+    return WebResult("\n".join(snippets), _source_links(links))
+
+
+def _search(search_term, options=None):
+    """Search for an already cleaned term: Tavily first, Google News RSS as a keyless fallback."""
+    options = options or freshness.SearchOptions()
     if config.api_keys("tavily"):
         try:
-            res = _tavily_post(
-                "https://api.tavily.com/search",
-                {"query": search_term, "search_depth": "basic", "max_results": 4},
-                timeout=7
-            )
-            if res.status_code == 200:
-                data = res.json()
-                if "answer" in data and data["answer"]:
-                    snippets.append(f"• پاسخ سریع: {data['answer']}")
-                for r in data.get("results", []):
-                    snippets.append(f"• {r.get('title', '')}: {r.get('content', '')}")
-                    links.append(r.get("url"))
-                if snippets:
-                    return WebResult("\n".join(snippets), _source_links(links))
+            result = _tavily_search(search_term, options)
+            if result is not None and result.context:
+                return result
         except Exception as e:
             log.warning("Tavily search error: %s", short_err(e))
             stats.record_error("tavily", e)
 
     try:
-        encoded = urllib.parse.quote(search_term)
-        rss_url = f"https://news.google.com/rss/search?q={encoded}&hl=fa&gl=IR&ceid=IR:fa"
-        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0 Safari/537.36"}
-        resp = requests.get(rss_url, headers=headers, timeout=5)
-        if resp.status_code == 200:
-            root = ET.fromstring(resp.content)
-            for item in root.findall('./channel/item')[:3]:
-                title = item.find('title').text if item.find('title') is not None else ""
-                snippets.append(f"• خبر: {title}")
-                link = item.find('link')
-                links.append(link.text if link is not None else None)
+        return _rss_search(search_term, options)
     except Exception as e:
         log.warning("Google News RSS error: %s", short_err(e))
         stats.record_error("news-rss", e)
+    return WebResult("", ())
 
-    return WebResult("\n".join(snippets), _source_links(links))
 
-
-def fetch_web_context(query, sources=None, cached=False, clean=True):
+def fetch_web_context(query, sources=None, cached=False, clean=True, options=None):
     """Fetch search snippets for ``query`` and return them as text ("" when nothing was found).
 
-    ``/web`` and ``/testweb`` call it with just a query: filler words stripped, always live, nothing cached, unchanged.
-    The automatic search of ``ai_router`` passes a finished query (``clean=False``: the planner's wording is not touched, so
-    "python 3.13" stays that way), ``cached=True`` (an identical query within ``SEARCH_CACHE_TTL_SECONDS`` reuses the
-    result) and a ``sources`` list that receives the links of the results.
+    ``/testweb`` calls it with just a query: filler words stripped, always live, nothing cached, no filters.
+    ``ai_router`` passes a finished query (``clean=False``: the planner's wording is not touched, so "python 3.13" stays that
+    way), a ``sources`` list that receives the links of the results (:class:`Source`), and ``options``
+    (:class:`services.freshness.SearchOptions`) when the search has a date limit or a preferred site. The automatic search
+    also sets ``cached=True``: an identical search within ``SEARCH_CACHE_TTL_SECONDS`` reuses the result.
     """
     search_term = clean_query_for_search(query) if clean else limit_query(query)
-    key = _cache_key(search_term)
+    key = _cache_key(search_term, options)
     result = search_cache.get(key) if cached else None
     if result is None:
         stats.count("searches")
-        result = _search(search_term)
+        result = _search(search_term, options)
         if cached and result.context:  # a failed search is never cached: the next message may succeed
             search_cache.put(key, result)
     else:
@@ -281,11 +371,20 @@ def fetch_web_context(query, sources=None, cached=False, clean=True):
     return result.context
 
 
+def current_year():
+    return datetime.now(reminder_time.get_tz()).year
+
+
 # ---------------------------------------------------------------- sources under an answer
 def _printable_url(url):
     """Percent-encode what would break a chat message: spaces, ``*`` and backticks (the Markdown that
     ``to_telegram_html`` rewrites), ``<``/``>``, quotes and non-ASCII. The link stays equivalent."""
     return urllib.parse.quote(url, safe="%:/?#[]@!$&'()+,;=-._~")
+
+
+def _jalali(day):
+    year, month, dom = reminder_time.gregorian_to_jalali(day.year, day.month, day.day)
+    return f"{year}/{month:02d}/{dom:02d}"
 
 
 def format_sources(urls):
@@ -294,15 +393,16 @@ def format_sources(urls):
     Plain text on purpose: Telegram escapes it like the rest of the answer (``&`` becomes ``&amp;`` and renders as ``&``)
     and Bale shows it as it is, and both turn bare links into tappable ones. Returns "" when there is no usable link.
     """
-    shown = []
+    shown, unfiltered = {}, False
     for url in _source_links(urls or ()):
-        printable = _printable_url(url)
-        if printable not in shown:
-            shown.append(printable)
+        published = getattr(url, "published", None)
+        unfiltered = unfiltered or getattr(url, "unfiltered", False)
+        shown.setdefault(_printable_url(url), f" — {_jalali(published)}" if published else "")
     if not shown:
         return ""
-    lines = "\n".join(f"{number}. {url}" for number, url in enumerate(shown, 1))
-    return f"\n\n{SOURCES_LABEL}\n{lines}"
+    lines = "\n".join(f"{number}. {url}{when}" for number, (url, when) in enumerate(shown.items(), 1))
+    note = f"\n{UNFILTERED_NOTE}" if unfiltered else ""
+    return f"\n\n{SOURCES_LABEL}\n{lines}{note}"
 
 
 # ---------------------------------------------------------------- link summarisation (Tavily Extract)

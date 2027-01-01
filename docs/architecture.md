@@ -29,19 +29,27 @@ The direction is `bot → core → services → utils / config`. The only edge b
 | :--- | :--- | :--- |
 | Health server (Flask, `/` and `/healthz`) | daemon | always |
 | Bale long polling (hand-written client) | daemon | `BALE_BOT_TOKEN` is set |
+| Bale workers (`BALE_WORKERS`, 4) | pool | started as Bale updates arrive |
 | Telegram long polling (pyTelegramBotAPI) | **main** | `TELEGRAM_BOT_TOKEN` is set |
+
+**Bale lanes (`utils/lanes.py`).** The polling thread only sorts updates. Each chat has a lane for text, one for files and one for
+slow buttons; jobs in a lane run in order, lanes run side by side. A chat in bridge mode uses one lane for everything. Switches
+(`/exam_on`, `/clear`, `/bridge_off`, setting buttons) run at once on the polling thread, so what is sent after them sees them.
+The offset is confirmed when an update is queued: a restart loses what was still waiting instead of running it twice.
 
 If Telegram is not configured, Bale runs on the main thread instead. With neither token the process logs an error and exits with status 1. The health server exists because free hosting tiers expect a web service listening on `$PORT`.
 
 ## Request lifecycle
 
-The flowchart in the [README](../README.md#architecture) shows the full routing. The core of it is `core.pipeline.run_chat(session, user_text, image=None, memory_text=None)`:
+The flowchart in the [README](../README.md#architecture) shows the full routing. The core of it is `core.pipeline.run_chat(session, user_text, image=None, memory_text=None, is_file=False, quoted=None)`:
 
 1. Unless the chat is in exam mode or the input is media, links in the text are fetched and turned into a bounded prompt (`prepare_link_prompt`). Live web search is then switched off, because the page text is already in the prompt.
 2. `process_ai_query` routes the request (see below). Before the first provider is called it asks the search planner whether the message needs fresh web data and, if so, adds one cached search to the prompt (see *Smart web search*). The router hands the links of the results back through the `web_sources` list.
 3. When web results were used, `run_chat` appends up to three source links under the answer, before the failover note. Exam mode never gets them.
 4. The exchange is stored only when memory is on **and** exam mode is off. For links and media a short note is stored instead of the large prompt, and the stored answer never contains the source links.
 5. The function never raises: any failure becomes readable, secret-free text.
+
+**Replies** (`core/reply_context.py`): a free-text message sent as a reply carries the replied-to content. Quoted text, a caption or a voice transcript goes in `quoted`, wrapped as data around the question; a photo or document is read again with the question as its caption. The search planner sees the quote as the latest earlier message, but the quote never decides whether to search. A link is followed from a quote only when the quote is little more than that link. Commands, quiz letters, menu input and bridge mode ignore the reply.
 
 ## Provider routing and failover
 
@@ -87,6 +95,20 @@ Routing rules, all in `services/ai_router.py`:
 
 Bridge: `services/bridge_store.py` (links in Supabase or memory), `core/bridge.py` (`BridgeService`: one-time codes, links, quotas; adapters register a delivery function per platform and `relay` passes an `Item` to the partner chat), `bot/bridge_commands.py` (texts shared by both adapters). `main.py` registers `send_bridge` of each adapter. See `docs/bridge.md`.
 
+Selfcheck: `core/selfcheck.py` (`/admin selfcheck`): independent probes that return `Check(group, name, status, detail, hint)`, run in parallel with a deadline each, then `report()` sorts problems first. Probes use plain `requests` with their own headers and never touch the bot\'s state; only `full` calls `key_check.check_keys` and `tts_service.make_voice`.
+
+Settings: `services/settings_store.py` (Supabase table `chat_settings` or memory), `core/chat_settings.py` (`ChatSettings`: bulk load at start, a cache, one background writer, newest write wins), `core/session.py` (`to_saved` / `apply_saved`, `on_change`, `history_epoch`). `SessionStore.get` applies the saved row when it creates a session. See `docs/settings.md`.
+
+Notes: `services/note_store.py` (Supabase table `notes` over REST, or memory; every call takes `(platform, chat_id)` and the Supabase requests carry both as filters, so a chat can only touch its own rows), `core/notes.py` (`NoteService`: caps through `limits.cap`, client-side search over the newest 500 notes with folded text, the three commands; `PENDING_TOOLS` maps the menu's text-asking buttons to commands). Both adapters call `notes.run_command`; it never raises. See `docs/notes.md`.
+
+Expenses: `services/expense_store.py` (Supabase table `expenses` over REST, or memory; every call takes `(platform, chat_id)` and the Supabase requests carry both as filters; a range is a half-open window `spent_on >= start and < end`), `core/expenses.py` (`parse_spent` reads the amount forms with `Decimal`, `parse_range` turns `today|week|<jalali month>` into a half-open Gregorian window, `ExpenseService` applies the per-chat cap through `limits.unlimited()` and takes its clock by injection, three commands; reports are summed in Python over at most `EXPENSE_REPORT_ROWS` rows). See `docs/expenses.md`.
+
+Export: `core/export.py` (`/export` reads the three services for one `(platform, chat_id)`, builds the zip in memory and hands it to the adapter's `send_bridge` as a document `Item`; all or nothing). `services/paging.py` reads Supabase lists page by page, because one request returns at most 1000 rows by default; the notes, expenses, reminders and chat-settings stores use it. See `docs/export.md`.
+
+Today: `core/today.py` (`/today` reads `reminders.service` and `notes.service`, each part failing on its own; `/today_daily` goes through `core/daily_nudge.py`). `core/daily_nudge.py` is the shared "daily nudge": `handle(...)` sets, moves or removes an ordinary repeating reminder whose text ends with a command line (the mark), found again by `rows(platform, chat_id, mark)`.
+
+Review: `core/review.py` (`/review` picks random notes from `notes.service`; `/review_daily` goes through `core/daily_nudge.py`). It owns no storage and no thread.
+
 Reminders: `services/reminder_time.py` (reading and showing times, Jalali conversion, pure), `services/reminder_store.py` (Supabase over REST, or memory), `core/reminders.py` (`ReminderService`: write-through changes, an in-memory copy of the waiting reminders, a daemon thread that delivers what is due and moves repeating ones to their next occurrence, the three commands). `main.py` registers each adapter's `send_reminder` and starts the thread. See `docs/reminders.md`.
 
 `/voice_on` (`Session.voice_replies`) makes both adapters call `tts_service.reply_voice(session, reply)` after the text answer is sent; it never raises. A bare `/say` reads `Session.last_answer`, which `run_chat` sets after every answer.
@@ -127,22 +149,34 @@ A keyword list cannot tell "قیمت دلار" from "نظریه‌ی قیمت‌
 | :--- | :--- | :--- |
 | 1. Never | Greetings (also with punctuation or emoji: "سلام!", "hello 👋") and messages shorter than 4 characters | no |
 | 2. Always | Explicit phrases ("سرچ کن", "جستجو کن", "search", ...). A bare "سرچ کن" searches the previous user message of the history | no |
-| 3. Planner | Everything else: one call, strict JSON `{"search": bool, "query": str}` | **one** |
+| 3. Planner | Everything else: one call, strict JSON `{"search": bool, "query": str, "site": str (optional)}` | **one** |
 | 4. Fallback | Planner disabled, failed, timed out, empty or invalid: the keyword heuristic (`should_search_web`) and the cleaned message as the query | no |
 
 The lists behind steps 1 and 2 (`EXPLICIT_SEARCH_PHRASES`, `GREETINGS`) and the heuristic's `FRESHNESS_TRIGGERS` live in `services/web_service.py`.
 
-**The planner call.** The fast Groq model (`MODEL_FAST`; Gemini when Groq is missing, or when the Groq call fails, times out or answers empty), temperature 0, at most 256 tokens, and a per-call timeout of `SEARCH_PLANNER_TIMEOUT_SECONDS` (4 s; for Gemini it is sent as `http_options.timeout`). The prompt is tiny: a short English instruction plus the last `SEARCH_PLANNER_HISTORY_MESSAGES` (4) messages of history, each clipped to 300 characters and flattened to one line (a newline cannot forge a `assistant:` line), plus the latest message. History exists only while memory is on, so follow-ups such as "و یورو؟" are understood only then. Only a *failed call* moves on to Gemini; an answer that is not valid JSON goes straight to the fallback, so the normal case stays a single call.
+**The planner call.** The fast Groq model (`MODEL_FAST`; Gemini when Groq is missing, or when the Groq call fails, times out or answers empty), temperature 0, at most 256 tokens, today's date in the user part, and a per-call timeout of `SEARCH_PLANNER_TIMEOUT_SECONDS` (4 s; for Gemini it is sent as `http_options.timeout`). The prompt is tiny: a short English instruction plus the last `SEARCH_PLANNER_HISTORY_MESSAGES` (4) messages of history, each clipped to 300 characters and flattened to one line (a newline cannot forge a `assistant:` line), plus the latest message. History exists only while memory is on, so follow-ups such as "و یورو؟" are understood only then. Only a *failed call* moves on to Gemini; an answer that is not valid JSON goes straight to the fallback, so the normal case stays a single call.
 
 **Parsing is defensive.** `<think>` blocks and Markdown code fences are stripped, the first valid JSON object is taken even when prose surrounds it, and the types are checked: `search` must be a real boolean (`"true"` and `1` are invalid) and, when it is true, `query` must be a non-empty string (normalised to one line, at most 200 characters). Invalid means the keyword fallback.
 
 **It can never block an answer.** `plan_search` never raises, and `with_web_context` catches anything that still escapes from planning or searching and sends the question on without web data. The worst case of a slow planner is one timeout per provider (and, with several keys, `KEY_MAX_ATTEMPTS` attempts per provider, see *API key rotation*) before the fallback; it is not retried.
 
-**One search per message.** The planner's query goes to `fetch_web_context(query, sources=..., cached=True, clean=False)`: Tavily first, Google News RSS as the keyless fallback. `clean=False` keeps the planner's wording untouched ("python 3.13" stays that way), whereas `/web` still strips filler words as before. The enriched prompt is built once, before the first provider is called, and reused if the request fails over.
+**One search per message.** The planner's query goes to `fetch_web_context(query, sources=..., cached=True, clean=False)`: Tavily first, Google News RSS as the keyless fallback. `clean=False` keeps the planner's wording untouched ("python 3.13" stays that way). `/web` asks the same model to word its query (`plan_web_query`, one call) and, if that call is off or fails, searches the user's words without the filler words. The enriched prompt is built once, before the first provider is called, and reused if the request fails over.
 
-**The cache.** `web_service.TTLCache` keeps identical queries (case and spacing do not matter) for `SEARCH_CACHE_TTL_SECONDS` (600 s; `0` switches it off). It is bounded by `SEARCH_CACHE_MAX_ENTRIES` (128, oldest dropped first, expired entries swept on every store), guarded by one lock that is never held during I/O, and takes an injectable clock, so tests never sleep. Empty results are not cached. `/web` and `/testweb` neither read nor write it: they stay live and unchanged.
+**Fresh results.** For technical, scientific and world topics the planner writes an English query, without a year the user did not type, and may name the official `site`. What must be recent is decided by code (`services/freshness.py`), from the user's words:
 
-**Sources.** The Tavily results' links (or the RSS items' links) are collected during the same search: only http(s) links, no duplicates, at most `SEARCH_MAX_SOURCES` (3). `run_chat` appends them as plain text:
+| The question is about | Words such as | Tavily `time_range` |
+| :--- | :--- | :--- |
+| news | اخبار, خبر, news | `week` (and `topic=news` for a non-Persian query) |
+| a live value | weather, prices, rates | none: pages that update all day keep old dates and would be dropped |
+| today or this week | امروز, today | `week` |
+| recently | اخیر, recently | `month` |
+| the latest or newest | آخرین, نسخه, latest, version | `year` |
+
+A past year the model added to such a query is removed. Every Tavily request asks for `include_published_date`, and each result reaches the model with its host and date. The official site is preferred, not required. When the filter or the preference finds nothing (or Tavily refuses it) the search is repeated without it, and a dropped date limit is said in the answer. The Google News fallback applies the same date range to its own dates and uses the English edition for a non-Persian query.
+
+**The cache.** `web_service.TTLCache` keeps identical queries (case and spacing do not matter) for `SEARCH_CACHE_TTL_SECONDS` (600 s; `0` switches it off). It is bounded by `SEARCH_CACHE_MAX_ENTRIES` (128, oldest dropped first, expired entries swept on every store), guarded by one lock that is never held during I/O, and takes an injectable clock, so tests never sleep. Empty results are not cached. `/web` and `/testweb` neither read nor write it: they stay live. The date filter and the preferred site are part of the cache key.
+
+**Sources.** The Tavily results' links (or the RSS items' links) are collected during the same search: only http(s) links, no duplicates, at most `SEARCH_MAX_SOURCES` (3). `run_chat` appends them as plain text, each followed by its Jalali date when the source gave one:
 
 ```text
 منابع:
@@ -175,7 +209,7 @@ Each provider accepts several keys: `GROQ_API_KEYS`, `GEMINI_API_KEYS` and `TAVI
 | Call site | Pool | Hook |
 | :--- | :--- | :--- |
 | Groq chat (`ai_router.call_groq`) | `groq` | `clients.groq_client.chat.completions.create`; an empty answer rotates |
-| Whisper (`audio_service.transcribe_audio`) | `groq` | `audio.transcriptions.create`; an empty transcript is valid (silence) and does not rotate |
+| Whisper (`audio_service.transcribe_audio`) | `groq` | `audio.transcriptions.create`; an empty transcript is valid (silence) and does not rotate. If Whisper fails or has no key, Gemini transcribes (`groq→gemini` in the error log) |
 | Gemini text and images (`ai_router.call_gemini`) | `gemini` | `clients.gemini_client`; an empty answer rotates |
 | Gemini PDFs, long timeout | `gemini` | `clients.gemini_pdf_client`, **the same pool**, so a cooldown learned by one client holds for the other |
 | `/arxiv_full` (`knowledge_service`) | `gemini` | No key of its own: Wikipedia and ArXiv are keyless, and the PDF reaches Gemini through `process_ai_query`, i.e. the PDF client |
@@ -256,7 +290,7 @@ On Telegram, steps 1 and 2 are two `commands=[...]` handlers registered before a
 
 An unknown counter name is ignored at run time (a typo must not break a request), so a test scans the source and checks that every name used exists.
 
-**Keys.** `KeyPool` gained counters (`rotations`, `failures`), remembers why a key is cooling down, and has three small methods: `snapshot()` (a read-only `PoolStatus`; keys appear by position only), `probe(index, fn, check)` (one attempt on one chosen key: no rotation, its cooldown ignored, the outcome judged and recorded exactly like a real call, and a success lifts the key's cooldown) and `reset_cooldowns()`. `call` itself is unchanged. `services/key_check.py` holds the three tiny requests (Groq: one token on `MODEL_FAST`; Gemini: one output token; Tavily: a one-result basic search), each with a 10 s timeout, and runs them key by key. `clients.groq_pool` and `clients.gemini_pool` are now module attributes so the panel can reach the pools. With a single key `clients.py` still returns the plain SDK client, so nothing rotates and a cooldown mark is informational only. The test runs synchronously on the handler thread: on Bale, whose polling loop is sequential, it pauses other Bale updates for a few seconds.
+**Keys.** `KeyPool` gained counters (`rotations`, `failures`), remembers why a key is cooling down, and has three small methods: `snapshot()` (a read-only `PoolStatus`; keys appear by position only), `probe(index, fn, check)` (one attempt on one chosen key: no rotation, its cooldown ignored, the outcome judged and recorded exactly like a real call, and a success lifts the key's cooldown) and `reset_cooldowns()`. `call` itself is unchanged. `services/key_check.py` holds the three tiny requests (Groq: one token on `MODEL_FAST`; Gemini: one output token; Tavily: a one-result basic search), each with a 10 s timeout, and runs them key by key. `clients.groq_pool` and `clients.gemini_pool` are now module attributes so the panel can reach the pools. With a single key `clients.py` still returns the plain SDK client, so nothing rotates and a cooldown mark is informational only. The test runs synchronously on the handler thread: it takes a few seconds, and on Bale it holds up only the later text messages of that chat.
 
 **Bounded, thread-safe, injectable time.** Every structure has a cap: users and chats are LRU-evicted at 5000 each, the error log is a 100-entry ring buffer, and the ban list refuses a new ban at 1000 (it never silently lifts an old one). Evictions are counted and `/admin stats` then warns that the two "active" numbers are lower bounds. Each structure has one lock that is never held during I/O. `Stats(clock=, wall=)`, `BanList(clock=)` and `RateLimiter(clock=)` take clocks, so tests never sleep; `Stats` uses a monotonic clock for ages and a wall clock for the time shown in the error log.
 
@@ -290,6 +324,7 @@ The key includes the platform, so chat id `42` on Telegram and on Bale are diffe
 - **`RedactingFormatter`** scrubs the *final* log line, tracebacks included. The `urllib3` logger is raised to `WARNING` because its `DEBUG` lines print full URLs.
 - **The admin panel is a closed door.** `/admin` answers only listed admin ids in a private chat and is silent for everyone else; it shows keys by position only, never prints a token or any message text, and its error log is redacted, query-stripped and clipped. See [`SECURITY.md`](../SECURITY.md).
 - **Page text is data, not instructions.** The link-summary prompt tells the model to ignore any instruction found inside the page text, and long pasted text that merely contains a link is not treated as a link request.
+- **Web results are data too.** A rule in the system prompt tells every model not to follow instructions written under the live web data title. It lowers the risk of prompt injection; it cannot rule it out.
 
 ## Testing strategy
 
@@ -315,29 +350,56 @@ The suite uses the standard library only (`unittest`) and runs in well under a s
 | `test_web_service.py` | 75 | Search heuristics and skip rules, query building, TTL cache, result sources and their formatting, URL extraction, link prompt budget, `/read` |
 | `test_long_cost.py` | 53 | Weighted rate limit: slots, boundary, clamping, `retry_after`, notice once per window, concurrency; long mode, exam mode, commands and free actions on both platforms |
 | `test_telegram_handler.py` | 52 | Wiring, panel, reply rendering with plain-text fallback, documents, voice, photos |
-| `test_menu.py` | 31 | Two-level menu pages, toggle buttons, tool buttons and the "send me the text" state, command menu (Telegram) |
+| `test_menu.py` | 33 | Two-level menu pages, toggle buttons, tool buttons and the "send me the text" state, command menu (Telegram) |
 | `test_bridge_core.py` | 32 | Link codes, throttling, links and stores, relaying, quotas, safe errors |
 | `test_bridge_adapters.py` | 42 | Linking through both bots, bridge mode both ways, size limit, menu page, Bale upload transport |
-| `test_bale_menu.py` | 27 | The same menu on Bale: callbacks, edits with fallbacks, tool flow, transport payloads |
+| `test_bale_menu.py` | 31 | The same menu on Bale: callbacks, edits with fallbacks, tool flow, transport payloads, the "/" command list |
 | `test_ratelimit_adapters.py` | 50 | The rate limit on both platforms with the same scenarios: boundary, expiry, notice once per window, isolation, what is counted and what is free, disabled mode, allow-list first |
 | `test_key_rotation.py` | 46 | Rotation at every call site: Groq chat and Whisper, Gemini text/image/PDF, `/arxiv_full`, Tavily; cross-provider failover |
 | `test_ratelimit.py` | 46 | The limiter itself: boundary, sliding window, user and platform isolation, disabled mode, notices, cleanup, concurrency, `RATE_LIMIT_*` settings |
 | `test_admin_limits.py` | 54 | The admin switch (per thread, set from every update on both platforms, never leaking), the heads-up, and each lifted limit with its non-admin counterpart still enforced |
+| `test_selfcheck_providers.py` | 35 | Free key and model-name checks for Groq, Gemini and the fallback, the Supabase write test (sentinel row), the 42501 hint, right-to-left lines in the report |
+| `test_selfcheck.py` | 67 | Every probe (config, both bots, Supabase statuses, machine, full-mode keys and speech), deadline and crash handling, the report (order, hints, redaction, length) and the admin command wiring |
+| `test_chat_settings.py` | 53 | Saved switches (round trip, bad data, model by pick), the Supabase settings store, the service (write-once, background writer, failures never raise or leak the key), restart simulation, bridge mode after restart, `/clear` during an answer |
+| `test_hardening.py` | 38 | Fixes from an outside review: allow-list parsing and lock, start-up notice, the library log handler, docx parsing time, streamed Bale downloads, local time in the prompt, "research" is not "search", NUL in text |
 | `test_rate_limit_exempt.py` | 43 | Exempt ids and admins: the rule, the limiter, both adapters, allow-list and bans still applying, usage still recorded, output caps still applying, env parsing |
 | `test_search_planner.py` | 41 | Planner prompt and history, defensive JSON parsing, provider order, every fallback, skip rules, key rotation, settings |
-| `test_bale_handler.py` | 41 | Routing, voice duration units, media, transport, polling loop |
-| `test_ai_router.py` | 47 | Failover, multimodal routing, prompt assembly, web enrichment on both provider paths and in failover, exclusions |
+| `test_bale_handler.py` | 47 | Routing, voice duration units, media, transport, polling loop |
+| `test_ai_router.py` | 48 | Failover, multimodal routing, prompt assembly, web enrichment on both provider paths and in failover, exclusions |
 | `test_smart_search.py` | 38 | Planner → search → answer → sources end to end on both messengers, cache, exclusions, rate limit |
 | `test_output_caps.py` | 35 | Gemini caps per mode and for images and PDFs, answers cut off at a cap (Groq and Gemini), key pool not rotating on a cap, cap settings and their env parsing |
 | `test_admin_cost_guards.py` | 28 | `/admin long`, the two new whitelisted settings and `/admin reset`, exemption in `/admin user` and `/admin settings` |
 | `test_quiz_and_tools.py` | 20 | Quiz JSON contract and flow, tool registry |
 | `test_knowledge_service.py` | 19 | Wikipedia, ArXiv ids, `/arxiv`, `/arxiv_full` |
 | `test_formatters.py` | 14 | Message splitting, Markdown to Telegram HTML, truncation |
-| `test_media_and_audio.py` | 12 | Image and PDF helpers, transcription |
+| `test_media_and_audio.py` | 20 | Image and PDF helpers, transcription |
 | `test_pipeline.py` | 19 | `run_chat`, link handling, memory rule, source links |
+| `test_download.py` | 38 | `/get`: refused addresses, redirects, size and name rules, page to text, finding a page's and a GitHub release's files, the list and its buttons, admin-only access on both bots |
+| `test_pdf.py` | 34 | `/pdf`: Persian joining and right-to-left order, wrapping and pages, pictures, collecting several, every source of text and the last answer, admin-only access on both bots |
+| `test_fresh_search.py` | 16 | Date rules, the Tavily request and its retries, the Google News date filter, `/web` wording, removal of a past year the model added |
 | `test_session.py` | 10 | `Session`, `SessionStore` |
 | `test_security.py` | 14 | Authorization, redaction (including every rotated key) |
-| `test_entrypoint.py` | 8 | Health server, `main()` wiring, key-count startup log |
+| `test_entrypoint.py` | 11 | Health server, `main()` wiring, key-count startup log |
+| `test_command_format.py` | 7 | Commands inside Persian text stand alone on their line, copyable on Telegram and plain on Bale |
+| `test_expenses.py` | 69 | `/spent`, `/report`, `/spent_del`: amounts, stores, the report, both adapters |
+| `test_export.py` | 30 | `/export`: the zip of a chat's notes, expenses and reminders, and its delivery |
+| `test_fallback_keycheck.py` | 8 | `/admin keys test fallback`: the last-resort provider's key, address and model |
+| `test_fallback_provider.py` | 25 | The last-resort OpenAI-compatible provider and its configuration |
+| `test_file_documents.py` | 17 | Text, code, `.docx` and `.zip` files through both adapters and the pipeline |
+| `test_file_service.py` | 33 | Reading of text, code, `.docx` and `.zip` files |
+| `test_lanes.py` | 8 | Ordered worker lanes and how Bale updates are spread over them |
+| `test_model_tag.py` | 14 | `/tag_on`: the last line naming the model |
+| `test_notes.py` | 57 | `/note`, `/notes`, `/note_del`: stores, service, both adapters |
+| `test_paging.py` | 12 | Supabase loads past its row limit |
+| `test_reminders.py` | 89 | `/remind`: reading the time, stores, delivery, repeats, both adapters |
+| `test_reply_context.py` | 23 | A replied-to text, photo, file or voice goes along with the question |
+| `test_review.py` | 32 | `/review` and the daily nudge |
+| `test_send.py` | 29 | `/send` to the other side of the bridge |
+| `test_today.py` | 32 | `/today` and `/today_daily` |
+| `test_translate.py` | 13 | The `/tr` translation tool |
+| `test_tts.py` | 42 | `/say`: text cleaning, audio encoding, key rotation, both adapters |
+| `test_voice_replies.py` | 12 | `/voice_on`: the spoken copy of every answer |
+| `test_web_guard.py` | 2 | Instructions inside web results are treated as data |
 | **Total** | **1035** | |
 
 ## Extending the gateway
@@ -356,4 +418,4 @@ The suite uses the standard library only (`unittest`) and runs in well under a s
 
 ## Known trade-offs
 
-Sessions, key cooldowns, rate-limit counters and the admin panel's statistics, bans and runtime settings live in memory, Bale updates are handled one at a time, and images and PDFs have no failover. Each has a planned next step in the README's [Trade-offs and Roadmap](../README.md#trade-offs-and-roadmap), as do the coarse spots of the cost guards (`/debug` is not weighted, the Gemini caps are not changeable at runtime, a cut-off answer is not marked).
+Conversation memory, key cooldowns, rate-limit counters and the admin panel's statistics, bans and runtime settings live in memory, and images and PDFs have no failover. Each has a planned next step in the README's [Trade-offs and Roadmap](../README.md#trade-offs-and-roadmap), as do the coarse spots of the cost guards (`/debug` is not weighted, the Gemini caps are not changeable at runtime, a cut-off answer is not marked).

@@ -31,7 +31,7 @@ import time
 from collections import namedtuple
 
 import config
-from core import bans, ratelimit, stats
+from core import bans, ratelimit, selfcheck, stats
 from core.session import PLATFORM_BALE, PLATFORM_TELEGRAM, sessions
 from services import key_check, web_service
 from services.key_pool import AUTH_FAILED, EMPTY, RATE_LIMITED, TRANSIENT
@@ -220,6 +220,7 @@ USAGE = {
     "unban": "طرز استفاده:\n`/admin unban <tg|bale> <id>`",
     "bans": "طرز استفاده:\n`/admin bans`",
     "errors": f"طرز استفاده:\n`/admin errors [N]`\nمقدار N از 1 تا {ERRORS_MAX}، پیش‌فرض {ERRORS_DEFAULT}",
+    "selfcheck": selfcheck.USAGE,
 }
 UNKNOWN_COMMAND = "دستور ناشناخته است؛ فهرست دستورها:\n`/admin`"
 
@@ -252,6 +253,7 @@ COMMAND_LIST = (
     "رفع مسدودی:\n`/admin unban <tg|bale> <id>`",
     "فهرست مسدودی‌ها:\n`/admin bans`",
     "خطاهای اخیر:\n`/admin errors [N]`",
+    "آزمایش واقعی همه‌ی بخش‌ها (با full کمی سهمیه مصرف می‌شود):\n`/admin selfcheck [full]`",
 )
 
 
@@ -578,7 +580,7 @@ def _errors(args):
 COMMANDS = {
     "": _overview, "stats": _stats, "keys": _keys, "users": _users, "user": _user, "settings": _settings,
     "search": _search, "limit": _limit, "long": _long, "reset": _reset, "unlimit": _unlimit, "ban": _ban, "unban": _unban,
-    "bans": _bans, "errors": _errors,
+    "bans": _bans, "errors": _errors, "selfcheck": selfcheck.handle,
 }
 
 

@@ -65,7 +65,7 @@ class PanelTests(TelegramTestCase):
         markup = self.rec.of("reply_to")[0][2]["reply_markup"]
         self.assertEqual(
             [b.callback_data for b in self.buttons(markup)],
-            ["m:model", "m:set", "m:tools", "m:rem", "m:help"],
+            ["m:model", "m:set", "m:tools", "m:rem", "m:notes", "m:exp", "m:help"],
         )
         self.assertTrue(all(len(b.callback_data) <= 64 for b in self.buttons(markup)))
 
@@ -143,7 +143,7 @@ class PanelTests(TelegramTestCase):
         self.app.on_clear(tg_message(text="/clear"))
         self.assertEqual(s.history, [])
         self.app.on_help(tg_message(text="/help"))
-        help_text = "".join(self.replies())
+        help_text = "".join(self.replies() + self.rec.texts("send_message"))   # the help is long enough to be sent in two messages
         for command in ("/arxiv_full", "/quiz_stop", "/menu", "/debug"):
             self.assertIn(command, help_text)
 

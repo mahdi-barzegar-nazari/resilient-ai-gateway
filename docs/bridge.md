@@ -31,10 +31,24 @@ The AI answers everything you send, so passing something over is an explicit mod
 
 (or the 🌉 button of the menu). Commands such as `/clear` or `/bridge_off` are never passed over. What arrives from the other app is
 always shown, whatever the mode of this side. Each passed message is answered with "✅ به بله رفت" or a short reason. The mode is
-kept in memory: after a restart it is off again, the link itself stays (with Supabase).
+kept with the other chat settings (`docs/settings.md`): after a restart it comes back with Supabase and is off again without it; the link itself stays only with Supabase.
 
 Passed over: text, photos, videos (and GIFs / round videos), voice messages, audio, any file, a location and a contact (as text).
 Stickers are not. Messages that arrive are marked "📨 از تلگرام" / "📨 از بله". Bridging never uses the AI rate limit.
+
+## Sending just one thing: `/send`
+
+Bridge mode is for a conversation. To pass a single thing without switching anything on:
+
+```
+/send https://example.com/page     a text or a link, once
+```
+
+or **Reply** to any message (a post forwarded from a channel, a photo, a file, a location, even the bot's own answer) and write
+`/send`: that message goes over, with its caption and file name. A Reply wins over text written after the command. The menu's bridge
+page has a 📤 button that asks for the text. The mode stays as it was (the next plain message still goes to the AI), the 20 MB and
+daily file limits apply exactly as in bridge mode, and `/send` is not an AI request, so the rate limit does not count it. A bot cannot
+read a channel by itself: forward the post to the bot first, then Reply to it.
 
 ## Limits
 
@@ -42,7 +56,7 @@ Stickers are not. Messages that arrive are marked "📨 از تلگرام" / "�
   documentation), while sending allows 50 MB, so 20 MB is the ceiling of a file that has to be downloaded first. A bigger one is
   refused before it is downloaded.
 - `BRIDGE_DAILY_FILES` (200) files per chat and UTC day; `0` means no cap. Admins (`ADMIN_TELEGRAM_IDS` / `ADMIN_BALE_IDS`) have no quota; after `ADMIN_WARN_FILES` (500) files in a day they get one heads-up and everything still goes through. The 20 MB size limit applies to everybody.
-- The bot downloads the file and uploads it again, so a big file occupies the Bale polling thread for a few seconds.
+- The bot downloads the file and uploads it again, so a big file occupies one Bale worker for a few seconds.
 - **Privacy:** files pass through the machine that runs the bot (Render) and are not stored there. Do not use this with a bot that
   somebody else runs: its owner can see everything that passes.
 

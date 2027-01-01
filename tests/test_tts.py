@@ -193,6 +193,23 @@ VOICE = Voice(b"OggS-data", "audio/ogg", "say.ogg", "voice", False)
 FILE = Voice(b"RIFF-data", "audio/wav", "say.wav", "document", False)
 
 
+class AudioClientEndpointTests(unittest.TestCase):
+    """Real failure on Render: the default ``/v1`` endpoint answered 400 'Unknown name "speechConfig"'. Speech needs ``v1beta``."""
+
+    def test_the_audio_client_asks_for_the_beta_api(self):
+        client = clients._make_gemini_audio("key", 5000)
+        options = client.kwargs["http_options"]
+        self.assertEqual(options.api_version, "v1beta")
+        self.assertEqual(options.timeout, 5000)
+
+    def test_the_audio_builder_uses_it_by_default(self):
+        self.assertIs(clients.build_gemini_audio.__defaults__[-1], clients._make_gemini_audio)
+
+    def test_the_text_client_is_left_alone(self):
+        options = clients._make_gemini("key", 5000).kwargs["http_options"]
+        self.assertFalse(hasattr(options, "api_version"))
+
+
 class TelegramSayTests(TelegramTestCase):
     def say(self, text="/say سلام", voice=VOICE):
         with mock.patch.object(tts_service, "make_voice", return_value=voice) as make:

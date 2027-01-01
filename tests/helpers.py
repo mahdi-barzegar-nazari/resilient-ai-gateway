@@ -7,9 +7,10 @@ from types import SimpleNamespace
 from unittest import mock
 
 import config
-from core import admin, bans, bridge, ratelimit, stats, usage_watch
+from core import admin, bans, bridge, chat_settings, ratelimit, stats, usage_watch
 from core.session import sessions
 from services import clients, key_check, web_service
+from services.settings_store import MemorySettingsStore
 from utils import limits
 from telebot.apihelper import ApiTelegramException
 
@@ -17,8 +18,17 @@ from telebot.apihelper import ApiTelegramException
 class FakeResponse:
     """Minimal ``requests.Response`` look-alike."""
 
-    def __init__(self, data=None, status=200, content=b"", text=""):
+    def __init__(self, data=None, status=200, content=b"", text="", headers=None):
         self._data, self.status_code, self.content, self.text = data, status, content, text
+        self.headers = headers or {}
+        self.closed = False
+
+    def iter_content(self, chunk_size=1):
+        for start in range(0, len(self.content), chunk_size):
+            yield self.content[start:start + chunk_size]
+
+    def close(self):
+        self.closed = True
 
     def raise_for_status(self):
         if self.status_code != 200:
@@ -58,6 +68,8 @@ class BaseTestCase(unittest.TestCase):
         limits.set_unlimited(False)   # the admin switch is per thread and would otherwise leak from one test into the next
         self.addCleanup(limits.set_unlimited, False)
         usage_watch.watch.reset()
+        chat_settings.service.reset(store=MemorySettingsStore(), background=False)   # nothing is kept across tests
+        self.addCleanup(chat_settings.service.reset, MemorySettingsStore(), False)
         patches = [
             mock.patch.object(config, "ALLOWED_USERS", []),
             mock.patch.object(config, "RATE_LIMIT_MAX", 0),  # off, so only the rate-limit tests ever hit it

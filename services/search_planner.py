@@ -19,10 +19,11 @@ import json
 import logging
 import re
 from collections import namedtuple
+from datetime import datetime
 
 import config
 from core import stats
-from services import clients
+from services import clients, reminder_time
 from services import web_service as web
 from utils.security import short_err
 
@@ -39,19 +40,39 @@ PLANNER_GEMINI_MAX_TOKENS = 1024  # Gemini counts thinking tokens towards its ca
 HISTORY_MESSAGE_CHARS = 300     # every history message is clipped, so the prompt stays tiny
 LATEST_MESSAGE_CHARS = 600
 
-PLANNER_SYSTEM_PROMPT = """You are the search planner of a chat assistant. Decide whether the LATEST user message needs fresh \
-information from a web search and, if so, write the search query.
+PLANNER_SYSTEM_PROMPT = """You are the search planner of a chat assistant. Decide whether the LATEST user message needs fresh web \
+data and, if so, write the query.
 
-search=true: prices and exchange rates, news and current events, sports results, weather, schedules, recent releases or \
-versions, who currently holds a role, facts that may have changed, or an explicit request to look something up.
-search=false: greetings and chit-chat, writing, rewriting or translating text, coding, math, explaining stable concepts, \
-advice and opinions, and anything the recent messages already answer.
+search=true: prices and rates, news, sports, weather, schedules, releases or versions, who holds a role, facts that may have \
+changed, or a request to look something up. "Latest/newest" is searched again even if already answered.
+search=false: chit-chat, writing, translating, coding, math, stable concepts, opinions, and what recent messages already answer.
 
-Use the recent messages only to understand the latest one: a follow-up like "and the euro?" must become a complete, \
-self-contained query. The query has 2-8 keywords in the language that will search best (usually the user's), without filler \
-words such as "please search".
+Use recent messages only to understand the latest one ("and the euro?" becomes a complete query). The query: 2-8 keywords, in \
+English for technology, science and world topics (official pages are English), Persian only for Iran-specific things. Never add a \
+year or version the user did not give. "site": the subject's official domain if obvious (python.org), else "".
 
-Reply with ONE JSON object and nothing else: {"search": true, "query": "..."} or {"search": false, "query": ""}"""
+Reply with ONE JSON object only: {"search": true, "query": "...", "site": ""} or {"search": false, "query": ""}"""
+
+
+_DOMAIN = re.compile(r"(?:[a-z0-9-]{1,63}\.)+[a-z]{2,24}")
+
+
+class Query(str):
+    """The planner's search query, plus the official ``site`` of its subject when the planner named one."""
+
+    def __new__(cls, text, site=""):
+        query = super().__new__(cls, text)
+        query.site = site
+        return query
+
+
+def _clean_site(value):
+    """A bare domain from whatever the model put in "site" ("https://www.python.org/x" -> "python.org"), else ""."""
+    if not isinstance(value, str):
+        return ""
+    host = re.sub(r"^[a-z]+://", "", value.strip().lower()).split("/")[0]
+    host = host[4:] if host.startswith("www.") else host
+    return host if len(host) <= 100 and _DOMAIN.fullmatch(host) else ""
 
 
 # ---------------------------------------------------------------- prompt
@@ -111,7 +132,7 @@ def _valid_plan(value):
     if not isinstance(query, str):
         return None
     query = web.limit_query(query).strip(" \t\"'`")[:MAX_PLAN_QUERY_CHARS].strip()
-    return (True, query) if query else None
+    return (True, Query(query, _clean_site(value.get("site")))) if query else None
 
 
 def parse_plan(raw):
@@ -162,13 +183,16 @@ def _ask_gemini(system, user, timeout):
     return (resp.text or "").strip()
 
 
-def ask_planner(text, history=None):
+def ask_planner(text, history=None, command=False):
     """One planner call: Groq first, Gemini when Groq is missing or fails. ``(search, query)`` or ``None``.
 
     Only a failed call (error, timeout, empty answer) moves on to the next provider; an answer that is not valid JSON goes
     straight to the keyword fallback, so the normal case stays a single call.
     """
-    system, user = PLANNER_SYSTEM_PROMPT, build_planner_input(text, history)
+    today = datetime.now(reminder_time.get_tz()).date().isoformat()
+    system, user = PLANNER_SYSTEM_PROMPT, f"Today's date is {today}.\n\n{build_planner_input(text, history)}"
+    if command:
+        user = f"The user sent this with the /web command, so search is true.\n\n{user}"
     timeout = config.SEARCH_PLANNER_TIMEOUT_SECONDS
     providers = []
     if clients.groq_client:
@@ -216,3 +240,19 @@ def _keyword_plan(text, history):
     except Exception as e:
         log.warning("[search-planner] keyword heuristic failed: %s", short_err(e))
         return SearchPlan(False, "", KEYWORDS)
+
+
+def plan_web_query(text):
+    """``/web`` always searches; the model only words the query (in English where that finds more). Never raises.
+
+    When the planner is off, fails or answers something unusable, the user's own words are searched as before.
+    """
+    try:
+        if config.SEARCH_PLANNER_ENABLED:
+            plan = ask_planner(text, command=True)
+            if plan is not None and plan[0]:
+                return plan[1]
+            stats.count("planner_fallbacks")
+    except Exception as e:
+        log.warning("[search-planner] /web query not reworded: %s", short_err(e))
+    return Query(web.limit_query(web.clean_query_for_search(text)))

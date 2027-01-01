@@ -15,8 +15,8 @@ from telebot.types import BotCommand, InlineKeyboardMarkup, InlineKeyboardButton
 
 import config
 from bot import bridge_commands, menu, messages
-from core import admin, bans, bridge, stats
-from core import reminders
+from core import admin, bans, bridge, download, pdf, reply_context, stats
+from core import expenses, export, notes, reminders, review, today
 from core.bridge import BridgeError, Item
 from core.errors import ToolError
 from core.pipeline import run_chat
@@ -34,6 +34,7 @@ from services.tools import TOOLS, run_tool, split_command
 from services.web_service import fetch_web_context
 from utils.formatters import split_message, strip_code_spans, to_telegram_html
 from utils import limits
+from utils.log import drop_library_handlers
 from utils.security import is_authorized, redact_secrets, short_err
 
 log = logging.getLogger(__name__)
@@ -125,6 +126,7 @@ welcome_text = menu.welcome_text
 class TelegramApp:
     def __init__(self, token):
         self.bot = telebot.TeleBot(token)
+        drop_library_handlers()   # telebot adds an unredacted handler of its own when it is imported
         self._register_handlers()
 
     def run(self):
@@ -153,10 +155,13 @@ class TelegramApp:
             self.on_tool_callback)
         b.callback_query_handler(func=lambda call: bool(call.data) and call.data.startswith(menu.BRIDGE_PREFIX))(
             self.on_bridge_callback)
+        b.callback_query_handler(func=lambda call: bool(call.data) and call.data.startswith(download.PREFIX))(self.on_get_callback)
+        b.callback_query_handler(func=lambda call: bool(call.data) and call.data.startswith(pdf.PREFIX))(self.on_pdf_callback)
         b.message_handler(commands=['help'])(self.on_help)
         b.message_handler(commands=['bridge'])(self.on_bridge)
         b.message_handler(commands=['bridge_on', 'bridge_off'])(self.on_bridge_mode)
         b.message_handler(commands=['link'])(self.on_link)
+        b.message_handler(commands=['send'])(self.on_send)
         b.message_handler(commands=['unlink'])(self.on_unlink)
         for action in SETTING_ACTIONS:
             b.message_handler(commands=[action])(self._make_setting_handler(action))
@@ -165,7 +170,14 @@ class TelegramApp:
         b.message_handler(commands=['web', 'search'])(self.on_web)
         b.message_handler(commands=list(TOOLS))(self.on_tool)
         b.message_handler(commands=['say'])(self.on_say)
+        b.message_handler(commands=[download.COMMAND])(self.on_get)
+        b.message_handler(commands=[pdf.COMMAND])(self.on_pdf)
         b.message_handler(commands=list(reminders.COMMANDS))(self.on_reminder)
+        b.message_handler(commands=list(notes.COMMANDS))(self.on_note)
+        b.message_handler(commands=list(review.COMMANDS))(self.on_review)
+        b.message_handler(commands=list(today.COMMANDS))(self.on_today)
+        b.message_handler(commands=list(expenses.COMMANDS))(self.on_expense)
+        b.message_handler(commands=list(export.COMMANDS))(self.on_export)
         b.message_handler(commands=['quiz'])(self.on_quiz)
         b.message_handler(commands=['quiz_stop'])(self.on_quiz_stop)
         b.callback_query_handler(func=lambda call: bool(call.data) and call.data.startswith("quiz:"))(self.on_quiz_callback)
@@ -224,11 +236,13 @@ class TelegramApp:
             if index < len(chunks) - 1:
                 time.sleep(0.4)
 
-    def answer(self, message, user_text, image=None, memory_text=None, is_file=False):
+    def answer(self, message, user_text, image=None, memory_text=None, is_file=False, quoted=None):
         """Shared reply path for text, transcribed voice, images, PDFs and other documents."""
         chat_id = message.chat.id
         self.bot.send_chat_action(chat_id, 'typing')
         extra = {"is_file": True} if is_file else {}
+        if quoted:
+            extra["quoted"] = quoted
         session = self._session(chat_id)
         reply = run_chat(session, user_text, image=image, memory_text=memory_text, **extra)
         self.reply(message, reply, escape=True)
@@ -363,6 +377,16 @@ class TelegramApp:
                 self.reply(message, menu.NO_LAST_ANSWER)
         elif tool == "reminders":
             self._remind(message, "reminders", "")
+        elif tool == "notes":
+            self._note(message, "notes", "")
+        elif tool == "review":
+            self._review(message, "review", "")
+        elif tool == "today":
+            self._today(message, "today", "")
+        elif tool == "report":
+            self._expense(message, "report", "")
+        elif tool == "export":
+            self._export(message)
 
     @_authorized
     def on_help(self, message):
@@ -438,6 +462,53 @@ class TelegramApp:
     def _remind(self, message, cmd, arg):
         self.reply(message, reminders.run_command(PLATFORM_TELEGRAM, message.chat.id, cmd, arg), escape=True)
 
+    @_authorized
+    def on_note(self, message):
+        """/note, /notes, /note_del: no AI call, so they are free of the rate limit; the per-chat cap protects the store."""
+        cmd, arg = split_command(message.text)
+        self._note(message, cmd, arg)
+
+    def _note(self, message, cmd, arg):
+        self.reply(message, notes.run_command(PLATFORM_TELEGRAM, message.chat.id, cmd, arg), escape=True)
+
+    @_authorized
+    def on_review(self, message):
+        """/review, /review_daily: no AI call (random notes, and an ordinary repeating reminder)."""
+        cmd, arg = split_command(message.text)
+        self._review(message, cmd, arg)
+
+    def _review(self, message, cmd, arg):
+        self.reply(message, review.run_command(PLATFORM_TELEGRAM, message.chat.id, cmd, arg), escape=True)
+
+    @_authorized
+    def on_today(self, message):
+        """/today, /today_daily: no AI call (date, today's reminders, a random note)."""
+        cmd, arg = split_command(message.text)
+        self._today(message, cmd, arg)
+
+    def _today(self, message, cmd, arg):
+        self.reply(message, today.run_command(PLATFORM_TELEGRAM, message.chat.id, cmd, arg), escape=True)
+
+    @_authorized
+    def on_expense(self, message):
+        """/spent, /report, /spent_del: no AI call, so they are free of the rate limit; the per-chat cap protects the store."""
+        cmd, arg = split_command(message.text)
+        self._expense(message, cmd, arg)
+
+    def _expense(self, message, cmd, arg):
+        self.reply(message, expenses.run_command(PLATFORM_TELEGRAM, message.chat.id, cmd, arg), escape=True)
+
+    @_authorized
+    def on_export(self, message):
+        """/export: this chat's notes, expenses and reminders as one zip file. No AI call."""
+        self._export(message)
+
+    def _export(self, message):
+        chat_id = message.chat.id
+        text = export.run_command(PLATFORM_TELEGRAM, chat_id, lambda item: self.send_bridge(chat_id, item))
+        if text:
+            self.reply(message, text, escape=True)
+
     def send_reminder(self, chat_id, text):
         """Delivery of a due reminder (called from the reminder thread). Raises when Telegram refuses.
 
@@ -447,6 +518,69 @@ class TelegramApp:
             self.bot.send_message(chat_id, to_telegram_html(text, escape=True), parse_mode='HTML')
         except ApiTelegramException:
             self.bot.send_message(chat_id, strip_code_spans(text))
+
+    @_authorized
+    def on_get(self, message):
+        """/get link (admins only): the server fetches it and sends it here. A Reply means the link in that message."""
+        _, arg = split_command(message.text)
+        replied = getattr(message, "reply_to_message", None)
+        quoted = (getattr(replied, "text", None) or getattr(replied, "caption", None) or "") if replied else ""
+        download.run_command(PLATFORM_TELEGRAM, message.chat.id, message.from_user.id, message.chat.type, arg, quoted,
+                             self._download_out(message))
+
+    def on_get_callback(self, call):
+        """A button of the file list of /get."""
+        self._answer_callback(call)
+        if call.message is None or not _admitted(call.from_user.id, call.message.chat.id):
+            return
+        download.press(PLATFORM_TELEGRAM, call.message.chat.id, call.from_user.id, call.data, self._download_out(call.message))
+
+    def _download_out(self, message):
+        chat_id = message.chat.id
+        return download.Out(lambda item: self.send_bridge(chat_id, item),
+                            lambda text: self.reply(message, text, escape=True),
+                            lambda text, rows: self.bot.send_message(chat_id, text, reply_markup=menu.to_telegram(rows)))
+
+    @_authorized
+    def on_pdf(self, message):
+        """/pdf text or link (admins only), or as a Reply to a message, photo or file."""
+        _, arg = split_command(message.text)
+        replied = getattr(message, "reply_to_message", None)
+        quoted = (getattr(replied, "text", None) or getattr(replied, "caption", None) or "") if replied else ""
+        # a bare command that is not a reply means the last answer
+        self._pdf(message, arg, quoted, replied, "" if replied else self._session(message.chat.id).last_answer)
+
+    def _pdf_attached(self, source):
+        """The photo or file of the message ``source`` for /pdf, or ``None``."""
+        photos, doc = getattr(source, "photo", None), getattr(source, "document", None)
+        if not photos and not doc:
+            return None
+        media = photos[-1] if photos else doc
+        return pdf.Attached(
+            "photo.jpg" if photos else getattr(doc, "file_name", None),
+            "image/jpeg" if photos else getattr(doc, "mime_type", None), getattr(media, "file_size", 0),
+            lambda: self.bot.download_file(self.bot.get_file(media.file_id).file_path), getattr(source, "message_id", 0))
+
+    def _pdf(self, message, arg, quoted, source, last_answer=""):
+        """``source`` is the message whose photo or file is meant, if it has one."""
+        pdf.run_command(PLATFORM_TELEGRAM, message.chat.id, message.from_user.id, message.chat.type, arg, quoted,
+                        self._pdf_attached(source), self._download_out(message), last_answer)
+
+    def on_pdf_callback(self, call):
+        """A button shown while /pdf collects pictures."""
+        self._answer_callback(call)
+        if call.message is None or not _admitted(call.from_user.id, call.message.chat.id):
+            return
+        pdf.press(PLATFORM_TELEGRAM, call.message.chat.id, call.from_user.id, call.data, self._download_out(call.message))
+
+    def _pdf_caption(self, message):
+        """A photo or file that is for ``/pdf`` (``pdf.claims``): handled here instead of being read by the model."""
+        caption = (getattr(message, "caption", None) or "").strip()
+        if not pdf.claims(PLATFORM_TELEGRAM, message.chat.id, message.from_user.id, getattr(message.chat, "type", None), caption,
+                          self._pdf_attached(message)):
+            return False
+        self._pdf(message, "", "", message)
+        return True
 
     @_authorized
     def on_say(self, message):
@@ -573,6 +707,19 @@ class TelegramApp:
         self.reply(message, bridge_commands.unlink(PLATFORM_TELEGRAM, chat_id, self._session(chat_id)), escape=True)
 
     @_authorized
+    def on_send(self, message):
+        """/send: one message to the linked Bale chat, without bridge mode. A Reply means "that message" (a forwarded channel
+        post, a photo, a file, the bot's own answer); otherwise the text after the command goes. Not an AI request: no rate limit."""
+        _, arg = split_command(message.text)
+        replied = getattr(message, "reply_to_message", None)
+        if replied is not None:
+            self._bridge_send(message, source=replied)
+        elif arg.strip():
+            self._bridge_send(message, text=arg)
+        else:
+            self.reply(message, messages.BRIDGE_SEND_USAGE.format(peer=bridge_commands.peer_label(PLATFORM_TELEGRAM)), escape=True)
+
+    @_authorized
     def on_bridge_mode(self, message):
         cmd, _ = split_command(message.text)
         chat_id = message.chat.id
@@ -646,14 +793,20 @@ class TelegramApp:
             mime=getattr(media, "mime_type", None) or default_mime, caption=getattr(message, "caption", None) or "",
         )
 
-    def _bridge_send(self, message):
-        """Pass one message to the linked Bale chat and say whether it arrived."""
+    def _bridge_send(self, message, source=None, text=None):
+        """Pass one message to the linked Bale chat and say whether it arrived.
+
+        ``source`` is the message to pass when it is not ``message`` itself (the one a ``/send`` replies to); ``text`` passes
+        that text instead of any message.
+        """
         chat_id = message.chat.id
         peer = bridge_commands.peer_label(PLATFORM_TELEGRAM)
+        source = source or message
         try:
-            if message.content_type != "text":
+            if text is None and source.content_type != "text":
                 self.bot.send_chat_action(chat_id, 'upload_document')
-            warning = bridge.service.relay(PLATFORM_TELEGRAM, chat_id, self._bridge_item(message))
+            item = Item("text", text=text) if text is not None else self._bridge_item(source)
+            warning = bridge.service.relay(PLATFORM_TELEGRAM, chat_id, item)
         except BridgeError as e:
             self.reply(message, f"❌ {e}", escape=True)
             return
@@ -700,8 +853,12 @@ class TelegramApp:
     @_bridgeable
     @_rate_limited_chat
     def on_document(self, message):
+        if not self._pdf_caption(message):
+            self._read_document(message, message.document, (message.caption or "").strip())
+
+    def _read_document(self, message, doc, caption, quoted=None):
+        """Read a file the user sent (``caption`` is its caption) or replied to (``caption`` is the question about it)."""
         chat_id = message.chat.id
-        doc = message.document
         kind = file_service.classify(doc.file_name, doc.mime_type)
         if kind is None:
             self.reply(message, UNSUPPORTED_FILE_TEXT)
@@ -727,14 +884,14 @@ class TelegramApp:
             self.reply(message, too_big)
             return
 
-        caption = (message.caption or "").strip()
         is_exam = self._session(chat_id).exam_mode
         if is_pdf:
             self.answer(
                 message,
                 build_pdf_prompt(caption, is_exam),
                 image=pdf_input(data),
-                memory_text=pdf_memory_text(doc.file_name, caption)
+                memory_text=pdf_memory_text(doc.file_name, caption),
+                quoted=quoted,
             )
             return
         try:
@@ -747,6 +904,7 @@ class TelegramApp:
             file_service.build_file_prompt(doc.file_name, content, caption, is_exam),
             memory_text=file_service.file_memory_text(doc.file_name, caption),
             is_file=True,
+            quoted=quoted,
         )
 
     @_authorized
@@ -754,10 +912,17 @@ class TelegramApp:
     @_rate_limited_chat
     def on_voice(self, message):
         is_voice = message.voice is not None
-        media = message.voice or message.audio
+        text = self._hear(message, message.voice or message.audio, is_voice)
+        if text is None:
+            return
+        self.reply(message, f"🎙️ <b>متن شنیده‌شده:</b>\n{html.escape(text, quote=False)}")
+        self.answer(message, text)
+
+    def _hear(self, message, media, is_voice):
+        """The transcript of a voice or audio file, or ``None`` after telling the user why there is none."""
         if media.duration and media.duration > limits.cap(config.MAX_AUDIO_SECONDS):  # Telegram reports seconds
             self.reply(message, messages.voice_too_long_text(config.MAX_AUDIO_SECONDS))
-            return
+            return None
 
         self.bot.send_chat_action(message.chat.id, 'typing')
         try:
@@ -766,19 +931,22 @@ class TelegramApp:
             text = transcribe_audio(audio_bytes, audio_filename(file_info.file_path, "ogg" if is_voice else "mp3"))
         except Exception as e:
             self.reply(message, f"خطا در تبدیل صدا به متن: {redact_secrets(e)}", escape=True)
-            return
+            return None
 
         if not text:
             self.reply(message, "متنی از این پیام صوتی تشخیص داده نشد.")
-            return
-
-        self.reply(message, f"🎙️ <b>متن شنیده‌شده:</b>\n{html.escape(text, quote=False)}")
-        self.answer(message, text)
+            return None
+        return text
 
     @_authorized
     @_bridgeable
     @_rate_limited_chat
     def on_photo(self, message):
+        if not self._pdf_caption(message):
+            self._read_photo(message, message.photo, (getattr(message, "caption", None) or "").strip())
+
+    def _read_photo(self, message, photos, caption, quoted=None):
+        """Read a photo the user sent (``caption`` is its caption) or replied to (``caption`` is the question about it)."""
         chat_id = message.chat.id
         if not clients.gemini_client:
             self.reply(message, IMAGE_NEEDS_GEMINI_TEXT)
@@ -786,19 +954,19 @@ class TelegramApp:
 
         self.bot.send_chat_action(chat_id, 'typing')
         try:
-            file_info = self.bot.get_file(message.photo[-1].file_id)
+            file_info = self.bot.get_file(photos[-1].file_id)
             image_bytes = self.bot.download_file(file_info.file_path)
         except Exception as e:
             self.reply(message, f"خطا در دریافت تصویر: {redact_secrets(e)}", escape=True)
             return
 
-        caption = (message.caption or "").strip()
         is_exam = self._session(chat_id).exam_mode
         self.answer(
             message,
             build_image_prompt(caption, is_exam),
             image=image_input(image_bytes, file_info.file_path),
-            memory_text=image_memory_text(caption)
+            memory_text=image_memory_text(caption),
+            quoted=quoted,
         )
 
     # ------------------------------------------------------------ plain text
@@ -821,7 +989,34 @@ class TelegramApp:
         # Grading a quiz answer is local and free, so it is decided above; everything else goes to the AI.
         if not self._within_limit(message.from_user.id, message, self._chat_is_long(message.chat.id)):
             return
-        self.answer(message, message.text)
+        replied = getattr(message, "reply_to_message", None)
+        if replied is not None and not message.text.startswith("/"):
+            self._answer_reply(message, replied)
+        else:
+            self.answer(message, message.text)
+
+    def _answer_reply(self, message, replied):
+        """A question sent as a reply: what it points at is read again (text, photo, file, voice) and goes along.
+
+        The rate limit was already counted for the question; reading the replied message is part of the same request.
+        """
+        question = message.text
+        caption = (getattr(replied, "caption", None) or "").strip()
+        photos, doc = getattr(replied, "photo", None), getattr(replied, "document", None)
+        voice, audio = getattr(replied, "voice", None), getattr(replied, "audio", None)
+        moving = any(getattr(replied, kind, None) for kind in ("video", "video_note", "animation"))   # before document: a GIF has both
+        if moving and not caption:
+            self.reply(message, reply_context.UNREADABLE_TEXT)
+        elif photos and not moving:
+            self._read_photo(message, photos, question, quoted=caption)
+        elif doc and not moving:
+            self._read_document(message, doc, question, quoted=caption)
+        elif voice or audio:
+            heard = self._hear(message, voice or audio, voice is not None)
+            if heard is not None:
+                self.answer(message, question, quoted=heard)
+        else:   # a text message, or one with nothing to read (sticker, topic header ...): then this is None
+            self.answer(message, question, quoted=(getattr(replied, "text", None) or caption or None))
 
     def _run_pending(self, message, tool):
         """The text that a menu button asked for has arrived: handle it exactly like the typed command (same limits)."""
@@ -835,3 +1030,13 @@ class TelegramApp:
             self._say(message, text, user_id)
         elif tool in reminders.COMMANDS:
             self._remind(message, tool, text)
+        elif tool in notes.PENDING_TOOLS:
+            self._note(message, notes.PENDING_TOOLS[tool], text)
+        elif tool in review.COMMANDS:
+            self._review(message, tool, text)
+        elif tool == "send":
+            self._bridge_send(message, text=text)
+        elif tool in today.COMMANDS:
+            self._today(message, tool, text)
+        elif tool in expenses.PENDING_TOOLS:
+            self._expense(message, expenses.PENDING_TOOLS[tool], text)

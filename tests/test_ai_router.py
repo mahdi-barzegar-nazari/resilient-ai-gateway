@@ -393,19 +393,30 @@ class QuickWebAnswerTests(unittest.TestCase):
             self.assertEqual(router.quick_web_answer("قیمت طلا"), "ANS")
         self.assertIn("DATA", call.call_args.args[0])
 
-    def test_web_command_is_unchanged_live_uncached_and_without_the_planner(self):
-        with mock.patch.object(router, "fetch_web_context", return_value="DATA") as fetch, \
-                mock.patch.object(router, "plan_search") as plan, \
+    def test_web_command_searches_live_with_the_reworded_query(self):
+        with mock.patch.object(router, "plan_web_query", return_value="gold price") as plan, \
+                mock.patch.object(router, "fetch_web_context", return_value="DATA") as fetch, \
                 mock.patch.object(router, "call_gemini", return_value="ANS"):
             router.quick_web_answer("قیمت طلا")
-        fetch.assert_called_once_with("قیمت طلا")  # no cached / sources / clean arguments
-        plan.assert_not_called()
+        plan.assert_called_once_with("قیمت طلا")
+        fetch.assert_called_once_with("gold price", sources=[], clean=False)  # not cached
+
+    def test_groq_backs_up_a_failing_gemini_with_the_same_web_data(self):
+        with mock.patch.object(router, "fetch_web_context", return_value="DATA") as fetch, \
+                mock.patch.object(clients, "gemini_client", object()), mock.patch.object(clients, "groq_client", object()), \
+                mock.patch.object(router, "call_gemini", side_effect=RuntimeError("429")), \
+                mock.patch.object(router, "call_groq", return_value="FROM-GROQ") as groq:
+            answer = router.quick_web_answer("قیمت طلا")
+        self.assertEqual(answer, "FROM-GROQ" + router.FAILOVER_NOTE_TO_GROQ)
+        self.assertIn("DATA", groq.call_args.args[0])
+        fetch.assert_called_once()
 
     def test_without_context_the_raw_query_is_used(self):
         with mock.patch.object(router, "fetch_web_context", return_value=""), \
                 mock.patch.object(router, "call_gemini", return_value="ANS") as call:
-            router.quick_web_answer("hello")
+            answer = router.quick_web_answer("hello")
         self.assertEqual(call.call_args.args[0], "hello")
+        self.assertIn(router.NO_WEB_DATA_NOTE, answer)
 
 
 if __name__ == "__main__":

@@ -481,7 +481,8 @@ class TavilyRotationTests(TavilyTestCase):
         self.assertEqual(url, "https://api.tavily.com/search")
         self.assertEqual(kwargs["timeout"], 7)
         self.assertNotIn("headers", kwargs)
-        self.assertEqual(kwargs["json"], {"api_key": key, "query": "قیمت دلار", "search_depth": "basic", "max_results": 4})
+        self.assertEqual(kwargs["json"], {"api_key": key, "query": "قیمت دلار", "search_depth": "basic", "max_results": 5,
+                                          "include_published_date": True})
 
     def test_unauthorized_key_rests_for_an_hour(self):
         self.script = {"tav-1": [tavily_response(401)]}

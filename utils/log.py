@@ -13,7 +13,14 @@ class RedactingFormatter(logging.Formatter):
         return redact_secrets(super().format(record))
 
 
+def drop_library_handlers():
+    """pyTelegramBotAPI gives its own logger (``TeleBot``) a stderr handler that does not redact anything, and an error from its
+    polling loop can carry a request URL with the bot token. Without it, the record goes to the root handler, which does redact."""
+    logging.getLogger("TeleBot").handlers[:] = []
+
+
 def setup_logging(level=logging.INFO):
+    drop_library_handlers()
     handler = logging.StreamHandler()
     handler.setFormatter(RedactingFormatter(LOG_FORMAT))
 

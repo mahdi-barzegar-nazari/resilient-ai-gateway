@@ -3,14 +3,18 @@ import config
 
 
 def is_authorized(user_id):
-    """Telegram: an empty allow-list means the bot is open to everyone."""
+    """Telegram: an empty allow-list means the bot is open to everyone; an unreadable one (``ALLOWED_USERS_LOCKED``) lets admins in only."""
+    if config.ALLOWED_USERS_LOCKED:
+        return user_id in config.ADMIN_TELEGRAM_IDS
     if not config.ALLOWED_USERS:
         return True
     return user_id in config.ALLOWED_USERS
 
 
 def is_authorized_bale(user_id, chat_id):
-    """Bale: a message is accepted if either the sender or the chat is allow-listed."""
+    """Bale: a message is accepted if either the sender or the chat is allow-listed (see :func:`is_authorized` for an unreadable list)."""
+    if config.ALLOWED_USERS_LOCKED:
+        return user_id in config.ADMIN_BALE_IDS
     if not config.ALLOWED_USERS:
         return True
     return user_id in config.ALLOWED_USERS or chat_id in config.ALLOWED_USERS

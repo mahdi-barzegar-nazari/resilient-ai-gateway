@@ -17,6 +17,17 @@ from utils.log import setup_logging
 log = logging.getLogger("gateway")
 
 
+def report_allow_list():
+    """Say loudly when ``ALLOWED_USERS`` could not be read (counts only, never the entries)."""
+    if config.ALLOWED_USERS_LOCKED:
+        log.error("ALLOWED_USERS is set but has no valid numeric id, so the bot is LOCKED: only admins can use it. "
+                  "Write comma-separated numbers (a group id is negative, e.g. -1001234567); an @name is not an id.")
+    elif config.ALLOWED_USERS_BAD_ENTRIES:
+        log.error("ALLOWED_USERS has %d entr%s that are not numeric ids and %s ignored (the valid ids still work).",
+                  config.ALLOWED_USERS_BAD_ENTRIES, "y" if config.ALLOWED_USERS_BAD_ENTRIES == 1 else "ies",
+                  "is" if config.ALLOWED_USERS_BAD_ENTRIES == 1 else "are")
+
+
 def main():
     setup_logging()
 
@@ -27,6 +38,7 @@ def main():
         log.warning("No GROQ_API_KEY(S) / GEMINI_API_KEY(S) configured: the bot will reply that AI services are unavailable.")
     log.info("API keys loaded: groq=%d gemini=%d tavily=%d",
              len(config.api_keys("groq")), len(config.api_keys("gemini")), len(config.api_keys("tavily")))
+    report_allow_list()
     if config.ADMIN_TELEGRAM_IDS or config.ADMIN_BALE_IDS:  # counts only, never the ids
         log.info("Admin panel enabled: telegram admins=%d bale admins=%d", len(config.ADMIN_TELEGRAM_IDS), len(config.ADMIN_BALE_IDS))
     else:
@@ -43,12 +55,24 @@ def main():
     bale = BaleApp(config.BALE_BOT_TOKEN) if config.BALE_BOT_TOKEN else None
     telegram = TelegramApp(config.TELEGRAM_BOT_TOKEN) if config.TELEGRAM_BOT_TOKEN else None
 
+    from core import chat_settings
+    if chat_settings.service.persistent:
+        log.info("Chat settings loaded from Supabase for %d chat(s).", chat_settings.service.load())
+    else:
+        log.info("Chat settings are not kept across restarts (no Supabase configured).")
+
     from core import reminders
     if telegram:
         reminders.service.register_sender(PLATFORM_TELEGRAM, telegram.send_reminder)
     if bale:
         reminders.service.register_sender(PLATFORM_BALE, bale.send_reminder)
     reminders.service.start()
+
+    from core import notes
+    log.info("Notes are kept in %s.", "Supabase" if notes.service.persistent else "memory only (lost on restart)")
+
+    from core import expenses
+    log.info("Expenses are kept in %s.", "Supabase" if expenses.service.persistent else "memory only (lost on restart)")
 
     from core import bridge
     if telegram:

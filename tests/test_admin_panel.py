@@ -46,6 +46,7 @@ BAD_ARGUMENTS = {
     "unban": ["unban", "unban tg", "unban tg abc", "unban x 1", "unban tg 1 2"],
     "bans": ["bans x"],
     "errors": ["errors 0", "errors 21", "errors abc", "errors 1 2", "errors -1"],
+    "selfcheck": ["selfcheck x", "selfcheck full extra", "selfcheck FULL now"],
 }
 
 

@@ -77,7 +77,10 @@ alter table public.reminders add column if not exists repeat_rule text;
   one is delivered, and by the keep-alive.
 - If the bot was down when a reminder came due, it is delivered at the next start with a note that it is late.
 - Delivery is "at least once": a crash between sending and deleting can send the same reminder twice, but never loses it.
-- A reminder whose chat refuses the message (the bot was blocked) is retried 5 times and then dropped.
+- A failed send is retried with growing pauses (20 s, 40 s, ... up to 15 minutes).
+  - A chat that refuses for good (the bot was blocked or removed: HTTP 403, or "chat not found") loses the reminder after 5 tries.
+  - Any other failure (no network, the messenger is down) never deletes a repeating reminder; a one-off one is kept for
+    `REMINDER_RETRY_HOURS` (72). The pauses are kept in memory, so a restart starts counting again.
 - Limits: `REMINDER_MAX_PENDING` (20 per chat), `REMINDER_MAX_DAYS` (366 ahead), `REMINDER_MAX_CHARS` (500). `/remind` calls no AI, so
   it does not count against the rate limit.
 - Not supported yet: snoozing and phrases like "next Friday".

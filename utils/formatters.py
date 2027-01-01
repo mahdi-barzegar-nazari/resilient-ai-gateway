@@ -46,6 +46,7 @@ def to_telegram_html(text, escape=False):
     samples cannot break Telegram's HTML parser. Code spans are stashed before the bold
     pass so that ``**`` inside code (e.g. ``**kwargs``) is left untouched.
     """
+    text = text.replace("\x00", "")   # the stash markers below use NUL; text that already has one must not be mistaken for a marker
     if escape:
         text = html.escape(text, quote=False)
     stash = []

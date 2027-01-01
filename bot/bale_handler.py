@@ -13,7 +13,7 @@ import requests
 
 import config
 from bot import bridge_commands, menu, messages
-from core import admin, bans, bridge, reminders, stats
+from core import admin, bans, bridge, download, expenses, export, notes, pdf, reminders, reply_context, review, stats, today
 from core.bridge import BridgeError, Item
 from core.errors import ToolError
 from core.pipeline import run_chat
@@ -29,9 +29,42 @@ from services.media_service import (
 from services.tools import TOOLS, run_tool, split_command
 from utils.formatters import split_message, strip_code_spans
 from utils import limits
+from utils.lanes import Lanes
 from utils.security import is_authorized_bale, redact_secrets, short_err
 
 log = logging.getLogger(__name__)
+
+# The Bot API lets a bot download at most 20 MB, so this ceiling only guards against a reply that ignores that.
+MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024
+TOO_LARGE_DOWNLOAD = "فایل از حد مجاز دانلود بزرگ‌تر است."
+SEND_ATTEMPTS = 3          # tries for one message when Bale is busy (429, 5xx) or cannot be reached
+SEND_MAX_PAUSE = 5         # seconds; a longer wait would hold up the updates behind this one
+POLL_MAX_PAUSE = 30        # longest wait between two polls while they keep failing
+# Commands that only flip a switch: they are applied the moment they arrive, so whatever is sent after them sees the new state.
+SWITCH_COMMANDS = ("/clear", "/bridge_on", "/bridge_off", "/unlink")
+
+
+class BaleApiError(RuntimeError):
+    """Bale refused a request. ``error_code`` is the HTTP status or Bale's own code, so callers can tell why."""
+
+    def __init__(self, error_code, description=""):
+        super().__init__(f"Bale refused the message ({error_code}): {description}")
+        self.error_code = error_code
+
+
+def bale_refusal(resp):
+    """``BaleApiError`` for an answer that is not a success, else ``None``."""
+    try:
+        data = resp.json()
+    except Exception:
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    status = getattr(resp, "status_code", None)
+    status = status if isinstance(status, int) else 200
+    if status == 200 and data.get("ok", True):
+        return None
+    code = data.get("error_code")
+    return BaleApiError(code if isinstance(code, int) else status, str(data.get("description") or "")[:200])
 
 
 def bale_voice_seconds(voice):
@@ -73,6 +106,7 @@ class BaleApp:
         self.base_url = f"{config.BALE_API_BASE}/bot{token}"
         self.offset = 0
         self._shown = OrderedDict()   # (chat, message) -> what a menu message shows now, to skip edits that change nothing
+        self._lanes = None            # worker threads, set by run(); without them every update is handled as it arrives
 
     # ------------------------------------------------------------ transport
     @staticmethod
@@ -95,20 +129,42 @@ class BaleApp:
         accepted = True
         for index, chunk in enumerate(chunks):
             payload = {"chat_id": chat_id, "text": chunk}
-            with_markup = reply_markup is not None and index == len(chunks) - 1
-            if with_markup:
+            if reply_markup is not None and index == len(chunks) - 1:
                 payload["reply_markup"] = reply_markup
-            try:
-                resp = requests.post(f"{self.base_url}/sendMessage", json=payload, timeout=10)
-                if with_markup:
-                    accepted = self._accepted(resp)
-            except Exception as e:
-                log.error("Bale send error: %s", short_err(e))
-                stats.record_error("bale-send", e)
+            error = self._post_message(payload)
+            if error is not None:
+                log.error("Bale send error: %s", short_err(error))
+                stats.record_error("bale-send", error)
                 accepted = False
             if index < len(chunks) - 1:
                 time.sleep(0.4)
+        if not accepted and reply_markup is None:    # a refused menu has its own plain-text fallback (send_menu)
+            self._call("sendMessage", {"chat_id": chat_id, "text": messages.SEND_FAILED})
         return accepted
+
+    def _post_message(self, payload):
+        """One ``sendMessage``, tried again when that can help. Returns ``None`` when Bale took it, else the error.
+
+        A read timeout is not retried: Bale may already have the message, and a second try would send it twice.
+        """
+        error = None
+        for attempt in range(1, SEND_ATTEMPTS + 1):
+            try:
+                resp = requests.post(f"{self.base_url}/sendMessage", json=payload, timeout=10)
+            except requests.ConnectionError as e:
+                error = e
+            except Exception as e:
+                return e
+            else:
+                error = bale_refusal(resp)
+                if error is None:
+                    return None
+                code = error.error_code
+                if not (isinstance(code, int) and (code == 429 or code >= 500)):
+                    return error                      # a refused request: the same one would be refused again
+            if attempt < SEND_ATTEMPTS:
+                time.sleep(min(attempt, SEND_MAX_PAUSE))
+        return error
 
     def _call(self, method, payload):
         """One Bot API call whose failure only matters to the caller (menu edits, callback answers). True when accepted."""
@@ -121,13 +177,9 @@ class BaleApp:
     def send_reminder(self, chat_id, text):
         """Delivery of a due reminder (called from the reminder thread). Unlike ``send`` it raises, so a failure is retried."""
         resp = requests.post(f"{self.base_url}/sendMessage", json={"chat_id": chat_id, "text": strip_code_spans(text)}, timeout=10)
-        resp.raise_for_status()
-        try:
-            ok = resp.json().get("ok", True)
-        except ValueError:
-            ok = True
-        if not ok:
-            raise RuntimeError("Bale refused the message")
+        error = bale_refusal(resp)
+        if error:
+            raise error
 
     def send_voice(self, chat_id, voice):
         """Upload the audio (``sendVoice`` for OGG/Opus, else ``sendDocument``). Returns True when Bale accepted it."""
@@ -155,9 +207,20 @@ class BaleApp:
             file_url = file_path
         else:
             file_url = f"{config.BALE_API_BASE}/file/bot{self.token}/{file_path}"
-        resp = requests.get(file_url, timeout=30)
-        resp.raise_for_status()
-        return resp.content, file_path
+        resp = requests.get(file_url, timeout=30, stream=True)
+        try:
+            resp.raise_for_status()
+            if int(resp.headers.get("Content-Length") or 0) > MAX_DOWNLOAD_BYTES:
+                raise RuntimeError(TOO_LARGE_DOWNLOAD)
+            chunks, size = [], 0
+            for chunk in resp.iter_content(64 * 1024):
+                size += len(chunk)
+                if size > MAX_DOWNLOAD_BYTES:      # whatever the headers said, never hold more than this in memory
+                    raise RuntimeError(TOO_LARGE_DOWNLOAD)
+                chunks.append(chunk)
+        finally:
+            resp.close()
+        return b"".join(chunks), file_path
 
     # ------------------------------------------------------------ reply path
     def _session(self, chat_id):
@@ -176,9 +239,11 @@ class BaleApp:
             self.send(chat_id, strip_code_spans(decision.warning))   # an admin's heads-up; the request goes on
         return decision.allowed
 
-    def answer(self, chat_id, user_text, image=None, memory_text=None, is_file=False):
+    def answer(self, chat_id, user_text, image=None, memory_text=None, is_file=False, quoted=None):
         """Shared reply path for text, transcribed voice, images, PDFs and other documents."""
         extra = {"is_file": True} if is_file else {}
+        if quoted:
+            extra["quoted"] = quoted
         session = self._session(chat_id)
         reply = run_chat(session, user_text, image=image, memory_text=memory_text, **extra)
         self.send(chat_id, reply)
@@ -190,24 +255,30 @@ class BaleApp:
 
     # ------------------------------------------------------------ media handlers
     def handle_voice(self, chat_id, voice):
+        text = self._hear(chat_id, voice)
+        if text is None:
+            return
+        self.send(chat_id, f"🎙️ متن شنیده‌شده:\n{text}")
+        self.answer(chat_id, text)
+
+    def _hear(self, chat_id, voice):
+        """The transcript of a voice or audio file, or ``None`` after telling the user why there is none."""
         if bale_voice_seconds(voice) > limits.cap(config.MAX_AUDIO_SECONDS):
             self.send(chat_id, messages.voice_too_long_text(config.MAX_AUDIO_SECONDS))
-            return
+            return None
         try:
             audio_bytes, file_path = self.download(voice["file_id"])
             text = transcribe_audio(audio_bytes, audio_filename(file_path, "ogg"))
         except Exception as e:
             self.send(chat_id, f"خطا در تبدیل صدا به متن: {redact_secrets(e)}")
-            return
+            return None
 
         if not text:
             self.send(chat_id, "متنی از این پیام صوتی تشخیص داده نشد.")
-            return
+            return None
+        return text
 
-        self.send(chat_id, f"🎙️ متن شنیده‌شده:\n{text}")
-        self.answer(chat_id, text)
-
-    def handle_photo(self, chat_id, photos, caption):
+    def handle_photo(self, chat_id, photos, caption, quoted=None):
         if not clients.gemini_client:
             self.send(chat_id, IMAGE_NEEDS_GEMINI_TEXT)
             return
@@ -222,10 +293,11 @@ class BaleApp:
             chat_id,
             build_image_prompt(caption, is_exam),
             image=image_input(image_bytes, file_path),
-            memory_text=image_memory_text(caption)
+            memory_text=image_memory_text(caption),
+            quoted=quoted,
         )
 
-    def handle_document(self, chat_id, doc, caption):
+    def handle_document(self, chat_id, doc, caption, quoted=None):
         file_name = doc.get("file_name")
         kind = file_service.classify(file_name, doc.get("mime_type"))
         if kind is None:
@@ -255,7 +327,8 @@ class BaleApp:
                 chat_id,
                 build_pdf_prompt(caption, is_exam),
                 image=pdf_input(data),
-                memory_text=pdf_memory_text(file_name, caption)
+                memory_text=pdf_memory_text(file_name, caption),
+                quoted=quoted,
             )
             return
         try:
@@ -268,6 +341,7 @@ class BaleApp:
             file_service.build_file_prompt(file_name, content, caption, is_exam),
             memory_text=file_service.file_memory_text(file_name, caption),
             is_file=True,
+            quoted=quoted,
         )
 
     # ------------------------------------------------------------ student tools
@@ -294,6 +368,23 @@ class BaleApp:
 
         if cmd in reminders.COMMANDS:
             self.send(chat_id, strip_code_spans(reminders.run_command(PLATFORM_BALE, chat_id, cmd, arg)))
+            return True
+        if cmd in notes.COMMANDS:
+            self.send(chat_id, strip_code_spans(notes.run_command(PLATFORM_BALE, chat_id, cmd, arg)))
+            return True
+        if cmd in review.COMMANDS:
+            self.send(chat_id, strip_code_spans(review.run_command(PLATFORM_BALE, chat_id, cmd, arg)))
+            return True
+        if cmd in export.COMMANDS:
+            text = export.run_command(PLATFORM_BALE, chat_id, lambda item: self.send_bridge(chat_id, item))
+            if text:
+                self.send(chat_id, strip_code_spans(text))
+            return True
+        if cmd in expenses.COMMANDS:
+            self.send(chat_id, strip_code_spans(expenses.run_command(PLATFORM_BALE, chat_id, cmd, arg)))
+            return True
+        if cmd in today.COMMANDS:
+            self.send(chat_id, strip_code_spans(today.run_command(PLATFORM_BALE, chat_id, cmd, arg)))
             return True
         if cmd in TOOLS:
             # /wiki and /arxiv only call free public APIs, so they do not use the AI quota.
@@ -334,7 +425,8 @@ class BaleApp:
         return False
 
     # ------------------------------------------------------------ message router
-    def handle_message(self, msg):
+    def handle_message(self, msg, bridged=None):
+        """``bridged`` is the bridge mode of the chat when the message arrived (a queued message); ``None`` means "ask now"."""
         chat_id = msg.get("chat", {}).get("id")
         from_user_id = msg.get("from", {}).get("id", chat_id)
         limits.set_unlimited(admin.is_admin(PLATFORM_BALE, from_user_id))   # lifted for an admin, re-imposed for everybody else
@@ -371,7 +463,9 @@ class BaleApp:
         stats.touch(PLATFORM_BALE, from_user_id, chat_id)
 
         # Bridge mode: what is sent goes to the linked Telegram chat, not to the AI, so no AI rate limit is counted for it.
-        if not user_text.startswith("/") and bridge_commands.mode_on(PLATFORM_BALE, chat_id):
+        if bridged is None:
+            bridged = bridge_commands.mode_on(PLATFORM_BALE, chat_id)
+        if not user_text.startswith("/") and bridged:
             self.bridge_send(chat_id, msg, user_text)
             return
 
@@ -382,6 +476,11 @@ class BaleApp:
         session = self._session(chat_id)
         if not user_text or user_text.startswith("/"):
             session.clear_pending()   # a command or a file ends the "send me the text" state of a menu button
+
+        if not user_text and (photos or document) and pdf.claims(
+                PLATFORM_BALE, chat_id, from_user_id, msg.get("chat", {}).get("type"), caption, self._pdf_attached(msg)):
+            self.make_pdf(chat_id, msg, from_user_id, "", "", msg)
+            return
 
         # Media (only when the message carries no text)
         if not user_text and voice:
@@ -408,6 +507,15 @@ class BaleApp:
             return
         if user_text == "/bridge":
             self.send_bridge_home(chat_id, session)
+            return
+        if cmd == "send":      # one message to the linked Telegram chat, without bridge mode (see Telegram's on_send)
+            replied = msg.get("reply_to_message")
+            if replied:
+                self.bridge_send(chat_id, replied, (replied.get("text") or "").strip())
+            elif arg.strip():
+                self.bridge_send(chat_id, msg, arg.strip())
+            else:
+                self.send(chat_id, strip_code_spans(messages.BRIDGE_SEND_USAGE.format(peer=bridge_commands.peer_label(PLATFORM_BALE))))
             return
         if user_text in ("/bridge_on", "/bridge_off"):
             self.send(chat_id, strip_code_spans(bridge_commands.set_mode(PLATFORM_BALE, chat_id, session, user_text == "/bridge_on")))
@@ -438,13 +546,76 @@ class BaleApp:
             self.run_pending(chat_id, from_user_id, waiting, user_text)
             return
 
+        cmd, arg = split_command(user_text) if user_text.startswith("/") else ("", "")
+        if cmd == download.COMMAND:    # admins only (core/download.py decides); never passed on to the model
+            replied = msg.get("reply_to_message") or {}
+            download.run_command(PLATFORM_BALE, chat_id, from_user_id, msg.get("chat", {}).get("type"), arg,
+                                 replied.get("text") or replied.get("caption") or "", self._download_out(chat_id))
+            return
+
+        if cmd == pdf.COMMAND:
+            replied = msg.get("reply_to_message") or {}
+            last = "" if replied else self._session(chat_id).last_answer     # a bare command means the last answer
+            self.make_pdf(chat_id, msg, from_user_id, arg, replied.get("text") or replied.get("caption") or "", replied, last)
+            return
+
         if self.handle_tools(chat_id, user_text, from_user_id):
             return
 
         # Free text and unknown commands go to the AI. Quiz grading and the commands above are free.
         if not self._within_limit(chat_id, from_user_id, self._chat_is_long(chat_id)):
             return
-        self.answer(chat_id, user_text)
+        replied = msg.get("reply_to_message")
+        if replied and not user_text.startswith("/"):
+            self.answer_reply(chat_id, replied, user_text)
+        else:
+            self.answer(chat_id, user_text)
+
+    def answer_reply(self, chat_id, replied, question):
+        """A question sent as a reply: what it points at is read again (text, photo, file, voice) and goes along.
+
+        The rate limit was already counted for the question; reading the replied message is part of the same request.
+        """
+        caption = (replied.get("caption") or "").strip()
+        photos, doc = replied.get("photo"), replied.get("document")
+        voice = replied.get("voice") or replied.get("audio")
+        moving = replied.get("video") or replied.get("video_note") or replied.get("animation")
+        if moving and not caption:
+            self.send(chat_id, reply_context.UNREADABLE_TEXT)
+        elif photos and not moving:
+            self.handle_photo(chat_id, photos, question, quoted=caption)
+        elif doc and not moving:
+            self.handle_document(chat_id, doc, question, quoted=caption)
+        elif voice:
+            heard = self._hear(chat_id, voice)
+            if heard is not None:
+                self.answer(chat_id, question, quoted=heard)
+        else:
+            self.answer(chat_id, question, quoted=(replied.get("text") or caption or None))
+
+    # ------------------------------------------------------------ /get
+    def _download_out(self, chat_id):
+        def show(text, rows):
+            if not self.send(chat_id, text, reply_markup=menu.to_bale(rows)):
+                self.send(chat_id, text)     # no buttons: "/get 2" picks from the same list
+        return download.Out(lambda item: self.send_bridge(chat_id, item),
+                            lambda text: self.send(chat_id, strip_code_spans(text)), show)
+
+    # ------------------------------------------------------------ /pdf
+    def _pdf_attached(self, source):
+        """The photo or file of the message ``source`` for /pdf, or ``None``."""
+        photos, doc = source.get("photo"), source.get("document")
+        if not photos and not doc:
+            return None
+        media = bale_largest_photo(photos) if photos else doc
+        return pdf.Attached(
+            "photo.jpg" if photos else doc.get("file_name"), "image/jpeg" if photos else doc.get("mime_type"),
+            media.get("file_size"), lambda: self.download(media["file_id"])[0], source.get("message_id") or 0)
+
+    def make_pdf(self, chat_id, msg, user_id, arg, quoted, source, last_answer=""):
+        """``source`` is the message whose photo or file is meant, if it has one."""
+        pdf.run_command(PLATFORM_BALE, chat_id, user_id, msg.get("chat", {}).get("type"), arg, quoted,
+                        self._pdf_attached(source), self._download_out(chat_id), last_answer)
 
     # ------------------------------------------------------------ button menu
     def send_menu(self, chat_id, page_name, session):
@@ -513,6 +684,12 @@ class BaleApp:
         elif data.startswith(menu.TOOL_PREFIX):
             self._answer_callback(callback_id)
             self._tool_press(chat_id, user_id, data[len(menu.TOOL_PREFIX):], session)
+        elif data.startswith(download.PREFIX):
+            self._answer_callback(callback_id)
+            download.press(PLATFORM_BALE, chat_id, user_id, data, self._download_out(chat_id))
+        elif data.startswith(pdf.PREFIX):
+            self._answer_callback(callback_id)
+            pdf.press(PLATFORM_BALE, chat_id, user_id, data, self._download_out(chat_id))
         elif data.startswith(menu.BRIDGE_PREFIX):
             self._bridge_press(callback_id, chat_id, message_id, data[len(menu.BRIDGE_PREFIX):], session)
         else:
@@ -548,6 +725,16 @@ class BaleApp:
                 self.send(chat_id, menu.NO_LAST_ANSWER)
         elif tool == "reminders":
             self.handle_tools(chat_id, "/reminders", user_id)
+        elif tool == "notes":
+            self.handle_tools(chat_id, "/notes", user_id)
+        elif tool == "review":
+            self.handle_tools(chat_id, "/review", user_id)
+        elif tool == "today":
+            self.handle_tools(chat_id, "/today", user_id)
+        elif tool == "report":
+            self.handle_tools(chat_id, "/report", user_id)
+        elif tool == "export":
+            self.handle_tools(chat_id, "/export", user_id)
 
     # ------------------------------------------------------------ Telegram <-> Bale bridge
     def send_bridge_home(self, chat_id, session):
@@ -654,10 +841,67 @@ class BaleApp:
     def run_pending(self, chat_id, user_id, tool, text):
         """The text a menu button asked for has arrived: run it as the typed command (same limits, same code)."""
         text = text.strip()
-        if tool in TOOLS or tool in reminders.COMMANDS or tool == "say":
+        if tool in TOOLS or tool in reminders.COMMANDS or tool in review.COMMANDS or tool in today.COMMANDS or tool == "say":
             self.handle_tools(chat_id, f"/{tool} {text}", user_id)
+        elif tool in notes.PENDING_TOOLS:
+            self.handle_tools(chat_id, f"/{notes.PENDING_TOOLS[tool]} {text}", user_id)
+        elif tool in expenses.PENDING_TOOLS:
+            self.handle_tools(chat_id, f"/{expenses.PENDING_TOOLS[tool]} {text}", user_id)
+        elif tool == "send":
+            self.bridge_send(chat_id, {}, text)
+
+    # ------------------------------------------------------------ dispatch
+    @staticmethod
+    def _is_switch_press(data):
+        """A button that only changes a setting, a menu page or the waiting input: quick, and later messages depend on it."""
+        if data.startswith((menu.ACTION_PREFIX, menu.MENU_PREFIX, menu.BRIDGE_PREFIX)):
+            return True
+        return data.startswith(menu.TOOL_PREFIX) and data[len(menu.TOOL_PREFIX):] in menu.PROMPTS
+
+    def _run_safely(self, handler, *args):
+        try:
+            handler(*args)
+        except Exception as e:
+            log.error("Bale message error: %s", short_err(e))
+            stats.record_error("bale", e)
+
+    def dispatch(self, update):
+        """Handle one update now, or hand it to a lane of its chat so that a slow request does not hold up the others.
+
+        Each chat has separate lanes for text, files and slow buttons; inside a lane the order of arrival is kept. A chat in
+        bridge mode has one lane for everything, so what is passed over arrives in the order it was sent.
+        """
+        press = update.get("callback_query")
+        msg = press.get("message") if press else update.get("message")
+        msg = msg or {}
+        chat_id = (msg.get("chat") or {}).get("id")
+        if press:
+            if self._lanes is None or self._is_switch_press(press.get("data") or ""):
+                self._run_safely(self.handle_callback, press)
+            else:
+                self._lanes.submit((chat_id, "button"), lambda: self._run_safely(self.handle_callback, press))
+            return
+        text = (msg.get("text") or "").strip()
+        command = split_command(text)[0] if text.startswith("/") else ""
+        if self._lanes is None or not chat_id or text in SWITCH_COMMANDS or command in messages.BALE_ACTION_REPLIES:
+            self._run_safely(self.handle_message, msg)
+            return
+        bridged = bridge_commands.mode_on(PLATFORM_BALE, chat_id)
+        if bridged or command == "send":
+            lane = "bridge"
+        elif not text and any(msg.get(kind) for kind in ("voice", "audio", "photo", "document")):
+            lane = "media"
+        else:
+            lane = "text"
+        self._lanes.submit((chat_id, lane), lambda: self._run_safely(self.handle_message, msg, bridged))
 
     # ------------------------------------------------------------ polling
+    def _register_command_menu(self):
+        """Publish the "/" command list (the same one as Telegram's). A refusal only costs the list, never the bot."""
+        commands = [{"command": name, "description": description} for name, description in messages.BOT_COMMANDS]
+        if not self._call("setMyCommands", {"commands": commands}):
+            log.warning("Could not set the Bale command menu")
+
     def poll_once(self):
         """One getUpdates round-trip; a failing update never blocks the ones after it."""
         resp = requests.get(
@@ -665,38 +909,40 @@ class BaleApp:
             params={"offset": self.offset, "timeout": 12},
             timeout=18
         )
-        if resp.status_code != 200:
-            return
+        error = bale_refusal(resp)
+        if error is not None:       # a wrong token, another instance polling, an outage: run() logs it and backs off
+            raise error
         for update in resp.json().get("result", []):
             self.offset = update["update_id"] + 1
-            try:
-                if update.get("callback_query"):
-                    self.handle_callback(update["callback_query"])
-                else:
-                    self.handle_message(update.get("message") or {})
-            except Exception as e:
-                log.error("Bale message error: %s", short_err(e))
-                stats.record_error("bale", e)
+            self._run_safely(self.dispatch, update)
 
     def run(self):
-        """Long-polling loop (blocking). Network errors are retried forever."""
+        """Long-polling loop (blocking). Errors are retried forever, with a growing pause.
+
+        A failure is logged when it starts and again whenever its kind changes (a 502 that turns into a 401), not every time.
+        """
         try:
             requests.get(f"{self.base_url}/deleteWebhook", timeout=8)  # polling and webhooks are mutually exclusive
         except Exception:
             pass
+        self._register_command_menu()
+        if self._lanes is None:
+            self._lanes = Lanes(config.BALE_WORKERS)
         log.info("Bale bot background listener started...")
 
-        failing = False
+        failures, last_kind = 0, None
         while True:
             try:
                 self.poll_once()
-                if failing:
+                if failures:
                     log.info("Bale polling recovered")
-                    failing = False
+                    failures, last_kind = 0, None
                 time.sleep(0.5)
             except Exception as e:
-                if not failing:  # log once per outage, not every 2 seconds
+                failures += 1
+                kind = (type(e).__name__, getattr(e, "error_code", None))
+                if kind != last_kind:
                     log.warning("Bale polling error: %s", short_err(e))
                     stats.record_error("bale-poll", e)
-                    failing = True
-                time.sleep(2)
+                    last_kind = kind
+                time.sleep(min(2 ** min(failures, 10), POLL_MAX_PAUSE))

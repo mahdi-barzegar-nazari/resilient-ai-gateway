@@ -122,7 +122,9 @@ def docx_text(data):
     if xml is None:
         raise FileError("📄 محتوای این فایل docx بیش از حد بزرگ است.")
     text = xml.decode("utf-8", "replace")
-    text = re.sub(r"<w:instrText[^>]*>.*?</w:instrText>", "", text, flags=re.S)
+    # [^<]* instead of .*?: an instrText that is never closed made ``.*?`` rescan the rest of the file at every start tag
+    # (quadratic: seconds for a few hundred KB, with the GIL held), while its text never contains a tag.
+    text = re.sub(r"<w:instrText[^>]*>[^<]*</w:instrText>", "", text)
     text = re.sub(r"</w:p>", "\n", text)
     text = re.sub(r"<w:tab\s*/>", "\t", text)
     text = re.sub(r"<w:(?:br|cr)\b[^>]*/?>", "\n", text)

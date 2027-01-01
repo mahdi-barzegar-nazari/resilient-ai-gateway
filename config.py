@@ -6,10 +6,28 @@ Every other module reads values through ``config.NAME`` at call time (never
 """
 import math
 import os
+import re
 
 
-def _parse_user_ids(raw):
-    return [int(uid.strip()) for uid in (raw or "").split(",") if uid.strip().isdigit()]
+_ID_SEPARATORS = re.compile(r"[,;\s]+")
+_USER_ID = re.compile(r"\d+")
+_CHAT_ID = re.compile(r"-?\d+")   # the allow-list also takes chat ids on Bale, and a group or channel id is negative
+
+
+def _id_tokens(raw):
+    return [token for token in _ID_SEPARATORS.split(raw or "") if token]
+
+
+def _parse_user_ids(raw, allow_negative=False):
+    """Numeric ids from a comma (or space, semicolon) separated list; anything that is not a number is skipped."""
+    pattern = _CHAT_ID if allow_negative else _USER_ID
+    return [int(token) for token in _id_tokens(raw) if pattern.fullmatch(token)]
+
+
+def _bad_user_ids(raw, allow_negative=False):
+    """The entries of such a list that are not numbers (a ``@name``, a typo): counted at start-up, never logged."""
+    pattern = _CHAT_ID if allow_negative else _USER_ID
+    return [token for token in _id_tokens(raw) if not pattern.fullmatch(token)]
 
 
 def parse_api_keys(*values):
@@ -81,7 +99,11 @@ def api_keys(provider):
 
 
 # Comma-separated numeric user IDs. Empty list = the bot is open to everyone.
-ALLOWED_USERS = _parse_user_ids(os.environ.get("ALLOWED_USERS", ""))
+ALLOWED_USERS = _parse_user_ids(os.environ.get("ALLOWED_USERS", ""), allow_negative=True)
+# ALLOWED_USERS that is set but holds no valid id (a typo, "@name") must never turn into "open to everybody": an empty list is
+# open on purpose, an unreadable one is locked (only the admins get in) and main.py says so loudly.
+ALLOWED_USERS_BAD_ENTRIES = len(_bad_user_ids(os.environ.get("ALLOWED_USERS", ""), allow_negative=True))
+ALLOWED_USERS_LOCKED = bool(_id_tokens(os.environ.get("ALLOWED_USERS", ""))) and not ALLOWED_USERS
 
 # Admin panel (/admin, see core/admin.py): numeric user ids, comma-separated. The two platforms have separate id
 # spaces, so each has its own list. Both empty = the panel is disabled for everyone.
@@ -115,6 +137,8 @@ BALE_CHUNK_SIZE = 3800
 LINK_MAX_COUNT = 2           # max links processed per message
 LINK_MAX_CHARS = 5000        # total page text handed to the model (keeps the token budget bounded)
 LINK_MAX_EXTRA_TEXT = 600    # longer accompanying text => the message is pasted content, not a link request
+REPLY_MAX_CHARS = 8000       # how much of a replied-to message goes along with the question
+REPLY_LINK_MAX_EXTRA_TEXT = 100  # a replied-to message with at most this much text around its link counts as "the link"
 
 # Student tools
 MAX_PDF_BYTES = 15 * 1024 * 1024  # inline upload to Gemini; base64 adds ~33% on top of this
@@ -194,6 +218,8 @@ ADMIN_WARN_FILES = _env_number("ADMIN_WARN_FILES", 500, int, 0)
 
 # ---------------------------------------------------------------- endpoints
 BALE_API_BASE = "https://tapi.bale.ai"
+# Threads that handle Bale updates, so one slow answer or file does not hold up the rest (Telegram's library has its own).
+BALE_WORKERS = _env_number("BALE_WORKERS", 4, int, 1)
 
 
 # ---------------------------------------------------------------- reminders (/remind)
@@ -207,9 +233,22 @@ REMINDER_MAX_DAYS = _env_number("REMINDER_MAX_DAYS", 366, int, 1)        # how f
 REMINDER_MAX_REPEATING = _env_number("REMINDER_MAX_REPEATING", 5, int, 0)    # repeating reminders per chat
 REMINDER_MIN_REPEAT_MINUTES = _env_number("REMINDER_MIN_REPEAT_MINUTES", 15, int, 1)  # shortest repeat interval
 REMINDER_MAX_CHARS = _env_number("REMINDER_MAX_CHARS", 500, int, 20)     # longest reminder text
+# A one-off reminder that cannot be sent (no network, the messenger is down) is retried for this long before it is dropped.
+REMINDER_RETRY_HOURS = _env_number("REMINDER_RETRY_HOURS", 72.0, float, 1)
 # A tiny Supabase read every this many hours counts as activity, so a free project is not paused after a quiet week. 0 = off.
 REMINDER_KEEPALIVE_HOURS = _env_number("REMINDER_KEEPALIVE_HOURS", 12.0, float, 0)
 REMINDER_CHECK_SECONDS = _env_number("REMINDER_CHECK_SECONDS", 20.0, float, 1)  # how often due reminders are looked for
+
+# Personal notes (/note, /notes): kept in Supabase (table ``notes``) or, without it, in memory. Admins have no caps.
+NOTE_MAX_CHARS = _env_number("NOTE_MAX_CHARS", 2000, int, 20)           # longest note
+NOTE_MAX_PER_CHAT = _env_number("NOTE_MAX_PER_CHAT", 500, int, 1)       # notes one chat may keep
+NOTE_LIST_ITEMS = _env_number("NOTE_LIST_ITEMS", 15, int, 1)            # notes shown by one /notes
+# Expenses (/spent, /report): kept in Supabase (table ``expenses``) or, without it, in memory. Admins have no count cap.
+EXPENSE_CURRENCY = os.getenv("EXPENSE_CURRENCY", "").strip() or "تومان"      # only a label, amounts are plain integers
+EXPENSE_MAX_PER_CHAT = _env_number("EXPENSE_MAX_PER_CHAT", 20000, int, 1)   # expenses one chat may keep
+EXPENSE_REPORT_ROWS = _env_number("EXPENSE_REPORT_ROWS", 5000, int, 10)     # most rows one report reads
+REVIEW_DEFAULT_COUNT = _env_number("REVIEW_DEFAULT_COUNT", 3, int, 1)   # notes shown by /review without a number
+REVIEW_MAX_COUNT = _env_number("REVIEW_MAX_COUNT", 8, int, 1)           # most notes one /review may show
 
 # Telegram <-> Bale bridge (/bridge): a file or text sent to one bot is passed to the linked chat of the other. Active only when both
 # bot tokens are set. Both Bot APIs let a bot download at most 20 MB, so that is the ceiling of one file.
@@ -218,6 +257,10 @@ BRIDGE_MAX_BYTES = _env_number("BRIDGE_MAX_BYTES", 20 * 1024 * 1024, int, 1024) 
 BRIDGE_DAILY_FILES = _env_number("BRIDGE_DAILY_FILES", 200, int, 0)               # files per chat and day (UTC); 0 = no cap
 BRIDGE_CODE_TTL_SECONDS = _env_number("BRIDGE_CODE_TTL_SECONDS", 900, int, 60)    # how long a link code works
 BRIDGE_CODE_ATTEMPTS = _env_number("BRIDGE_CODE_ATTEMPTS", 5, int, 1)             # wrong codes per chat in one code lifetime
+
+# /get (admins only): the server fetches a link and sends it as a file. The cap is what both bots can safely upload.
+GET_MAX_BYTES = _env_number("GET_MAX_BYTES", 20 * 1024 * 1024, int, 1024)
+GET_TIMEOUT_SECONDS = _env_number("GET_TIMEOUT_SECONDS", 120, int, 10)       # longest one download may take
 
 
 # ---------------------------------------------------------------- third provider (last resort)

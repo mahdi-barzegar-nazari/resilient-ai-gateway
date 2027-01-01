@@ -311,13 +311,14 @@ class ExclusionTests(SmartSearchTestCase):
             self.assertEqual(out, "GEMINI-ANSWER")
         self.assertEqual((self.planner_calls(self.groq), self.planner_calls(self.gemini), self.tavily_calls), ([], [], []))
 
-    def test_the_web_command_is_unchanged(self):
+    def test_the_web_command_words_the_query_once_and_is_never_cached(self):
         app = th.TelegramApp(config.TELEGRAM_BOT_TOKEN)
         rec = patch_bot(self, app)
         app.on_web(tg_message(text="/web قیمت دلار؟"))
-        self.assertEqual(self.planner_calls(self.groq) + self.planner_calls(self.gemini), [])
-        self.assertEqual(self.searched_queries(), ["قیمت دلار"])            # filler stripped, exactly as before
-        self.assertNotIn("منابع", rec.texts("reply_to")[0])
+        self.assertEqual(len(self.planner_calls(self.groq) + self.planner_calls(self.gemini)), 1)
+        self.assertEqual(self.searched_queries(), ["قیمت دلار امروز"])        # the planner's wording
+        self.assertIn("منابع:", rec.texts("reply_to")[0])
+        self.assertIn("عبارت جستجو: قیمت دلار امروز", rec.texts("reply_to")[0])
         self.assertEqual(len(self.cache), 0)                                  # and never cached
         app.on_web(tg_message(text="/web قیمت دلار؟"))
         self.assertEqual(len(self.tavily_calls), 2)

@@ -34,6 +34,15 @@ def _make_gemini(key, timeout_ms):
     return genai.Client(api_key=key, http_options=types.HttpOptions(timeout=timeout_ms))
 
 
+# Speech settings (``speechConfig``) exist only in the beta API: the SDK's default endpoint (``/v1``) answers 400
+# "Unknown name speechConfig at generation_config". The audio client therefore asks for ``v1beta`` explicitly.
+TTS_API_VERSION = "v1beta"
+
+
+def _make_gemini_audio(key, timeout_ms):
+    return genai.Client(api_key=key, http_options=types.HttpOptions(timeout=timeout_ms, api_version=TTS_API_VERSION))
+
+
 def _empty_groq_answer(resp):
     try:
         text = resp.choices[0].message.content
@@ -98,7 +107,7 @@ def _empty_gemini_audio(resp):
     return None if _gemini_audio_bytes(resp) else EMPTY_ANSWER
 
 
-def build_gemini_audio(keys, timeout_ms, pool=None, make=_make_gemini):
+def build_gemini_audio(keys, timeout_ms, pool=None, make=_make_gemini_audio):
     """``f(**kwargs)`` for ``models.generate_content`` calls whose answer is audio, with the same key rotation as text.
 
     The text facade cannot be used for speech: a response without text counts as an empty answer there and every key would

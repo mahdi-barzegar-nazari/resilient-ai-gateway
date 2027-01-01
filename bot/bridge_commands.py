@@ -28,8 +28,8 @@ def state(platform, chat_id, session):
 
 def mode_on(platform, chat_id):
     """True when this chat is linked and in bridge mode (what it sends goes over, not to the AI)."""
-    session = sessions.peek(platform, chat_id)
-    return bool(session and session.bridge_on and service.partner(platform, chat_id))
+    session = sessions.get(platform, chat_id)   # get, not peek: after a restart the saved switch is read when the session is created
+    return bool(session.bridge_on and service.partner(platform, chat_id))
 
 
 def issue(platform, chat_id):
@@ -57,7 +57,7 @@ def redeem(platform, chat_id, arg):
         for side, chat in ((platform, chat_id), (other(platform), partner_chat)):
             session = sessions.peek(side, chat)
             if session is not None:
-                session.bridge_on = False
+                session.set_bridge_on(False)
         service.notify(other(platform), partner_chat, messages.BRIDGE_LINKED_NOTICE.format(peer=LABELS[platform]))
         return messages.BRIDGE_LINKED_NOTICE.format(peer=peer_label(platform))
     return {
@@ -82,10 +82,10 @@ def unlink(platform, chat_id, session):
         return str(e)
     if old is None:
         return messages.BRIDGE_NOT_LINKED
-    session.bridge_on = False
+    session.set_bridge_on(False)
     partner_session = sessions.peek(*old)
     if partner_session is not None:
-        partner_session.bridge_on = False
+        partner_session.set_bridge_on(False)
     service.notify(old[0], old[1], messages.BRIDGE_UNLINKED)
     return messages.BRIDGE_UNLINKED
 
@@ -94,7 +94,7 @@ def set_mode(platform, chat_id, session, on):
     if not service.available():
         return UNAVAILABLE_TEXT
     if service.partner(platform, chat_id) is None:
-        session.bridge_on = False
+        session.set_bridge_on(False)
         return messages.BRIDGE_NEEDS_LINK
-    session.bridge_on = on
+    session.set_bridge_on(on)
     return messages.BRIDGE_ON_TEXT.format(peer=peer_label(platform)) if on else messages.BRIDGE_OFF_TEXT
