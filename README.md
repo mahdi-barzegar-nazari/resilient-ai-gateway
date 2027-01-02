@@ -27,7 +27,7 @@ A cross-platform **Telegram + Bale** AI assistant that keeps answering when a pr
 
 It is designed as a **network-boundary gateway**: users on a restricted national network talk to a domestic messenger, and this server, running outside, talks to the international AI APIs and websites on their behalf.
 
-The codebase is layered (`bot → core → services → utils`), every behaviour listed below is pinned by an offline regression test, and the whole suite of 2080 tests runs in a few seconds with no API keys.
+The codebase is layered (`bot → core → services → utils`), every behaviour listed below is pinned by an offline regression test, and the whole suite of 2085 tests runs in a few seconds with no API keys.
 
 ## Features
 
@@ -59,7 +59,7 @@ The codebase is layered (`bot → core → services → utils`), every behaviour
   are searched in English. If the planner fails, the old keyword heuristic takes over.
 - **Message-safe output.** Code-fence-aware chunking, HTML escaping with plain-text fallback.
 - **Privacy-first defaults.** Conversation memory is **off** until the user opts in; secrets are redacted from every log line.
-- **Tested without the network.** 2080 unit tests run in a few seconds, with no API keys.
+- **Tested without the network.** 2085 unit tests run in a few seconds, with no API keys.
 
 ### Capabilities
 
@@ -138,6 +138,8 @@ Each provider also accepts several keys (`GROQ_API_KEYS`, `GEMINI_API_KEYS`, `TA
 | `PORT` | optional | Health-check server port (default 8080) |
 
 ### Deploy
+
+**Watchdog (optional):** GitHub Actions redeploys the bot if it stays down: [docs/watchdog.md](docs/watchdog.md).
 
 - **Render:** the included `render.yaml` is a Blueprint (free web service, `/healthz` health check). Add the secrets in the dashboard.
   Free instances sleep when idle; ping `/` from an uptime monitor to keep the bot responsive.
@@ -222,7 +224,8 @@ mock a call fails loudly instead of hanging. CI runs the suite on Python 3.10 �
 │   ├── limits.py              # the admin's no-limit switch
 │   ├── lanes.py               # ordered worker lanes
 │   └── rtl.py                 # Persian layout for PDFs
-├── tests/                     # 2080 offline unit tests
+├── scripts/                   # watchdog (runs on GitHub, not in the bot)
+├── tests/                     # 2085 offline unit tests
 ├── assets/fonts/              # DejaVu Sans, for /pdf
 ├── docs/                      # architecture and feature notes, banner
 ├── Dockerfile · render.yaml · .env.example
@@ -488,7 +491,7 @@ A small operator panel for whoever runs the bot. It is written once, in `core/ad
 
 | Gate | Tool | Where it runs |
 | :--- | :--- | :--- |
-| 2080 offline unit tests, no network and no API keys | `unittest` (Python 3.10 to 3.12) | CI, local |
+| 2085 offline unit tests, no network and no API keys | `unittest` (Python 3.10 to 3.12) | CI, local |
 | Every module byte-compiles | `compileall` | CI |
 | Lint for likely bugs: pycodestyle, Pyflakes and bugbear rules (`E`, `F`, `W`, `B`), no auto-formatting | [Ruff](https://docs.astral.sh/ruff/) (`ruff check .`) | CI (Python 3.12), local |
 | Secret redaction in errors and logs | [`tests/test_security.py`](./tests/test_security.py) | CI |

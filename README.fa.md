@@ -120,6 +120,9 @@ python main.py
 
 ### استقرار
 
+**نگهبان (اختیاری):** اگر ربات قطع بماند، GitHub Actions دوباره Deploy می‌کند. راهنما:
+[docs/watchdog.md](docs/watchdog.md)
+
 - **Render:** فایل `render.yaml` یک Blueprint است (سرویس وب رایگان با مسیر سلامت `/healthz`). کلیدها را در داشبورد وارد کنید.
   نمونه‌های رایگان در بیکاری می‌خوابند؛ با یک مانیتور آپتایم به `/` پینگ بزنید.
 - **Docker:** `docker build -t resilient-ai-gateway . && docker run --env-file .env -p 8080:8080 resilient-ai-gateway`
@@ -202,7 +205,8 @@ python -m unittest discover -s tests -t . -v      # pytest هم کار می‌ک
 │   ├── limits.py              # the admin's no-limit switch
 │   ├── lanes.py               # ordered worker lanes
 │   └── rtl.py                 # Persian layout for PDFs
-├── tests/                     # 2080 offline unit tests
+├── scripts/                   # watchdog (runs on GitHub, not in the bot)
+├── tests/                     # 2085 offline unit tests
 ├── assets/fonts/              # DejaVu Sans, for /pdf
 ├── docs/                      # architecture and feature notes, banner
 ├── Dockerfile · render.yaml · .env.example

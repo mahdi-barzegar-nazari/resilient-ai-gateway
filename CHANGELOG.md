@@ -7,6 +7,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 First public release.
 
+### Added
+
+- Watchdog (GitHub Actions): redeploys the bot when it stays down and re-enables the cron-job.org keep-alive. See [docs/watchdog.md](docs/watchdog.md).
+- Library versions are pinned to the ones running on the server.
+
 ### Fixed
 
 - Questions about the latest of something could get an old answer (the newest Python release was reported from an outdated page). The search now limits dates by code for news, latest and recent questions, words technical and world searches in English without a year the user did not type, prefers an official site, and gives the model each result's date and host. `/web` words its query the same way instead of searching the raw sentence (one extra small model call). Sources show their date when known, and the answer says so when the date limit had to be dropped. Weather and price questions get no date limit. Tavily returns 5 results instead of 4. Checked with fakes only, not against the real Tavily or Google News.

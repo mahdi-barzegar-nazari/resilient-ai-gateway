@@ -1,0 +1,51 @@
+# Watches the deployed bot from outside and redeploys it when it stays down. Setup: docs/watchdog.md
+name: Watchdog
+
+on:
+  schedule:
+    - cron: "7-57/10 * * * *"
+  workflow_dispatch:
+    inputs:
+      redeploy_now:
+        description: "Redeploy now (tests the deploy hook)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write   # only to keep this schedule enabled
+
+concurrency:
+  group: watchdog
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache/restore@v6
+        with:
+          path: watchdog-state.json
+          key: watchdog-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: watchdog-state-
+      - name: Check the bot
+        env:
+          BOT_URL: ${{ secrets.BOT_URL }}
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+          CRONJOB_API_KEY: ${{ secrets.CRONJOB_API_KEY }}
+          CRONJOB_JOB_ID: ${{ secrets.CRONJOB_JOB_ID }}
+          REDEPLOY_NOW: ${{ inputs.redeploy_now }}
+        run: python3 scripts/watchdog.py
+      - uses: actions/cache/save@v6
+        if: always()
+        with:
+          path: watchdog-state.json
+          key: watchdog-state-${{ github.run_id }}-${{ github.run_attempt }}
+      # GitHub switches schedules off after 60 days without repository activity; enabling again is meant to reset that.
+      - name: Keep the schedule enabled
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/watchdog.yml/enable"
