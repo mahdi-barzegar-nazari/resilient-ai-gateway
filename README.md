@@ -7,7 +7,7 @@
 [![CI](https://github.com/mahdi-barzegar-nazari/resilient-ai-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/mahdi-barzegar-nazari/resilient-ai-gateway/actions/workflows/ci.yml)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![License: MIT](https://img.shields.io/github/license/mahdi-barzegar-nazari/resilient-ai-gateway?style=flat-square)](./LICENSE)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](./requirements.txt)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](./requirements.txt)
 [![Docker](https://img.shields.io/badge/docker-ready-2496ED?style=flat-square&logo=docker&logoColor=white)](./Dockerfile)
 [![Platforms: Telegram · Bale](https://img.shields.io/badge/platforms-Telegram_%C2%B7_Bale-26A5E4?style=flat-square&logo=telegram&logoColor=white)](./bot)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen?style=flat-square)](./CONTRIBUTING.md)
@@ -153,7 +153,7 @@ python -m unittest discover -s tests -t . -v      # pytest works too
 
 The suite needs **no network and no API keys**. Provider SDKs are replaced by stubs only when they are not
 installed (see `tests/stubs.py`), and every network-facing method of a stub raises, so a test that forgets to
-mock a call fails loudly instead of hanging. CI runs the suite on Python 3.10 – 3.12.
+mock a call fails loudly instead of hanging. CI runs the suite on Python 3.11 – 3.12.
 
 ## Architecture
 
@@ -491,7 +491,7 @@ A small operator panel for whoever runs the bot. It is written once, in `core/ad
 
 | Gate | Tool | Where it runs |
 | :--- | :--- | :--- |
-| 2085 offline unit tests, no network and no API keys | `unittest` (Python 3.10 to 3.12) | CI, local |
+| 2085 offline unit tests, no network and no API keys | `unittest` (Python 3.11 to 3.12) | CI, local |
 | Every module byte-compiles | `compileall` | CI |
 | Lint for likely bugs: pycodestyle, Pyflakes and bugbear rules (`E`, `F`, `W`, `B`), no auto-formatting | [Ruff](https://docs.astral.sh/ruff/) (`ruff check .`) | CI (Python 3.12), local |
 | Secret redaction in errors and logs | [`tests/test_security.py`](./tests/test_security.py) | CI |

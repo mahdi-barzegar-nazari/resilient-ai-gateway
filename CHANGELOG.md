@@ -10,7 +10,7 @@ First public release.
 ### Added
 
 - Watchdog (GitHub Actions): redeploys the bot when it stays down and re-enables the cron-job.org keep-alive. See [docs/watchdog.md](docs/watchdog.md).
-- Library versions are pinned to the ones running on the server.
+- Library versions are pinned to the ones running on the server. Python 3.11 or newer is needed now (the pinned pyTelegramBotAPI requires it).
 
 ### Fixed
 

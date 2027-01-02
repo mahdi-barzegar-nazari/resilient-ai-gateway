@@ -196,18 +196,20 @@ FILE = Voice(b"RIFF-data", "audio/wav", "say.wav", "document", False)
 class AudioClientEndpointTests(unittest.TestCase):
     """Real failure on Render: the default ``/v1`` endpoint answered 400 'Unknown name "speechConfig"'. Speech needs ``v1beta``."""
 
+    def options(self, make):
+        """What ``make`` hands to ``HttpOptions``; the SDK is patched, so this holds with the real library and with the stub."""
+        with mock.patch.object(clients.genai, "Client"), mock.patch.object(clients.types, "HttpOptions") as options:
+            make("key", 5000)
+        return options.call_args.kwargs
+
     def test_the_audio_client_asks_for_the_beta_api(self):
-        client = clients._make_gemini_audio("key", 5000)
-        options = client.kwargs["http_options"]
-        self.assertEqual(options.api_version, "v1beta")
-        self.assertEqual(options.timeout, 5000)
+        self.assertEqual(self.options(clients._make_gemini_audio), {"timeout": 5000, "api_version": "v1beta"})
 
     def test_the_audio_builder_uses_it_by_default(self):
         self.assertIs(clients.build_gemini_audio.__defaults__[-1], clients._make_gemini_audio)
 
     def test_the_text_client_is_left_alone(self):
-        options = clients._make_gemini("key", 5000).kwargs["http_options"]
-        self.assertFalse(hasattr(options, "api_version"))
+        self.assertEqual(self.options(clients._make_gemini), {"timeout": 5000})
 
 
 class TelegramSayTests(TelegramTestCase):

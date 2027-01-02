@@ -4,7 +4,7 @@ Bug reports and pull requests are welcome. This is a solo, spare-time project, s
 
 ## Set up
 
-**Prerequisites:** Python 3.10 or newer and Git.
+**Prerequisites:** Python 3.11 or newer and Git.
 
 ```bash
 git clone https://github.com/mahdi-barzegar-nazari/resilient-ai-gateway.git

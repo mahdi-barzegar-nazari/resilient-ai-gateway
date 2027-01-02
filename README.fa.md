@@ -7,7 +7,7 @@
 [![CI](https://github.com/mahdi-barzegar-nazari/resilient-ai-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/mahdi-barzegar-nazari/resilient-ai-gateway/actions/workflows/ci.yml)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![License: MIT](https://img.shields.io/github/license/mahdi-barzegar-nazari/resilient-ai-gateway?style=flat-square)](./LICENSE)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](./requirements.txt)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](./requirements.txt)
 [![Docker](https://img.shields.io/badge/docker-ready-2496ED?style=flat-square&logo=docker&logoColor=white)](./Dockerfile)
 [![Platforms: Telegram · Bale](https://img.shields.io/badge/platforms-Telegram_%C2%B7_Bale-26A5E4?style=flat-square&logo=telegram&logoColor=white)](./bot)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen?style=flat-square)](./CONTRIBUTING.md)
@@ -27,7 +27,7 @@
 
 معماری آن یک **دروازه‌ی مرز شبکه** است: کاربرِ پشت اینترنت داخلی با یک پیام‌رسان داخلی حرف می‌زند و سرور، که بیرون از مرز اجرا می‌شود، به‌جای او به APIها و سایت‌های بین‌المللی وصل می‌شود.
 
-کد لایه‌بندی شده است (`bot ← core ← services ← utils`)، هر رفتار فهرست‌شده در این سند با یک تست رگرسیون آفلاین ثابت نگه داشته می‌شود و کل ۲۰۸۰ تست در چند ثانیه و بدون هیچ کلید API اجرا می‌شود.
+کد لایه‌بندی شده است (`bot ← core ← services ← utils`)، هر رفتار فهرست‌شده در این سند با یک تست رگرسیون آفلاین ثابت نگه داشته می‌شود و کل ۲۰۸۵ تست در چند ثانیه و بدون هیچ کلید API اجرا می‌شود.
 
 ## ویژگی‌ها
 
@@ -41,7 +41,7 @@
 - **جستجوی وب هوشمند.** یک فراخوانی کوچک «برنامه‌ریز جستجو» (مدل سریع Groq و در صورت نبود یا خطای آن، Gemini) تشخیص می‌دهد پیام به داده‌ی تازه‌ی وب نیاز دارد یا نه و عبارت جستجو را از چند پیام آخر می‌سازد؛ برای همین پیام‌های دنباله‌دار مثل «یورو چی؟» هم درست جواب می‌گیرند. این قابلیت برای همه‌ی موتورها کار می‌کند، جستجوی تکراری ۱۰ دقیقه کش می‌شود و پاسخی که از وب کمک گرفته باشد، زیرش تا سه لینک منبع با عنوان «منابع:» (و در صورت معلوم بودن، با تاریخ) دارد. برای سؤال‌های خبری، «آخرین» و «اخیر»، محدوده‌ی تاریخ را خود کد تعیین می‌کند (اگر چیزی پیدا نشود بدون فیلتر دوباره می‌گردد و می‌گوید) و موضوع‌های فنی و جهانی به انگلیسی جستجو می‌شوند. اگر برنامه‌ریز خطا بدهد، همان heuristic قدیمیِ کلیدواژه‌ای جایش را می‌گیرد.
 - **خروجی امن برای پیام‌رسان.** شکستن پیام با حفظ بلاک‌های کد، فرار کاراکترهای HTML و بازگشت به متن ساده.
 - **پیش‌فرض‌های حریم‌خصوصی.** حافظه‌ی گفتگو تا وقتی کاربر روشنش نکند **خاموش** است و کلیدها از همه‌ی لاگ‌ها حذف می‌شوند.
-- **تست بدون اینترنت.** ۲۰۸۰ تست واحد در چند ثانیه و بدون هیچ کلید API اجرا می‌شوند.
+- **تست بدون اینترنت.** ۲۰۸۵ تست واحد در چند ثانیه و بدون هیچ کلید API اجرا می‌شوند.
 
 ### جدول قابلیت‌ها
 
@@ -134,7 +134,7 @@ python -m unittest discover -s tests -t . -v      # pytest هم کار می‌ک
 ```
 
 مجموعه‌ی تست **نه اینترنت می‌خواهد و نه کلید API**. SDKها فقط وقتی نصب نباشند با stub جایگزین می‌شوند (`tests/stubs.py`) و هر متدِ شبکه‌ایِ stub خطا می‌دهد؛
-پس تستی که فراخوانی شبکه را mock نکند، به‌جای معلق ماندن، صریحاً شکست می‌خورد. CI تست‌ها را روی Python 3.10 تا 3.12 اجرا می‌کند.
+پس تستی که فراخوانی شبکه را mock نکند، به‌جای معلق ماندن، صریحاً شکست می‌خورد. CI تست‌ها را روی Python 3.11 تا 3.12 اجرا می‌کند.
 
 ## معماری
 
@@ -436,7 +436,7 @@ flowchart TD
 
 | دروازه | ابزار | کجا اجرا می‌شود |
 | :--- | :--- | :--- |
-| ۲۰۸۰ تست واحد آفلاین، بدون اینترنت و کلید API | `unittest` (Python 3.10 تا 3.12) | CI، محلی |
+| ۲۰۸۵ تست واحد آفلاین، بدون اینترنت و کلید API | `unittest` (Python 3.11 تا 3.12) | CI، محلی |
 | کامپایل بایت‌کد همه‌ی ماژول‌ها | `compileall` | CI |
 | لینت برای یافتن خطاهای محتمل: قاعده‌های pycodestyle، Pyflakes و bugbear (`E`، `F`، `W`، `B`)، بدون فرمت خودکار | [Ruff](https://docs.astral.sh/ruff/) (`ruff check .`) | CI (Python 3.12)، محلی |
 | حذف کلیدها از خطاها و لاگ‌ها | [`tests/test_security.py`](./tests/test_security.py) | CI |
